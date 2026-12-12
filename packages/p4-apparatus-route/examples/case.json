@@ -1,0 +1,16 @@
+{
+  "case_id": "fixture-p4-optical-route",
+  "title": "Optical measurement route",
+  "fixture": true,
+  "fixture_note": "自建台架教学案例，非官方案例。",
+  "materials": [
+    "route.csv"
+  ],
+  "output_contract": [
+    "流程图",
+    "实体与关系清单",
+    "步骤数值",
+    "来源与定位",
+    "导出检查"
+  ]
+}

@@ -1,0 +1,123 @@
+"""Raster exports: PNG / TIFF from the vector PDF, with a PIL fallback.
+
+The PNG is produced *from the PDF*, so preview and vector can never disagree.
+The fallback painter exists for hosts without PyMuPDF; it draws the same item
+list with Pillow and is reported as ``renderer=pil`` (lower fidelity, never
+silently mixed with the vector path).
+"""
+from __future__ import annotations
+
+import os
+
+from .util import pt2mm
+
+
+def from_pdf(pdf_path: str, png_path: str, dpi: int, page: int = 0) -> dict:
+    import pymupdf as fitz
+    from PIL import Image
+    doc = fitz.open(pdf_path)
+    pg = doc[page]
+    pix = pg.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+    raw = png_path + ".raw.png"
+    pix.save(raw)
+    doc.close()
+    img = Image.open(raw).convert("RGB")
+    img.save(png_path, format="PNG", dpi=(dpi, dpi), optimize=True)
+    try:
+        os.remove(raw)
+    except OSError:
+        pass
+    return {"path": png_path, "width": img.width, "height": img.height, "dpi": dpi,
+            "mode": "RGB", "renderer": "mupdf", "bytes": os.path.getsize(png_path)}
+
+
+def from_pdf_page(pdf_path: str, png_path: str, dpi: int, page: int = 0) -> dict:
+    return from_pdf(pdf_path, png_path, dpi, page=page)
+
+
+def to_tiff(png_path: str, tiff_path: str, dpi: int) -> dict:
+    from PIL import Image
+    img = Image.open(png_path).convert("RGB")
+    img.save(tiff_path, format="TIFF", compression="tiff_lzw", dpi=(dpi, dpi))
+    return {"path": tiff_path, "width": img.width, "height": img.height, "dpi": dpi,
+            "compression": "LZW", "mode": "RGB", "bytes": os.path.getsize(tiff_path)}
+
+
+def fallback_png(scene: dict, png_path: str, dpi: int, fonts: dict) -> dict:
+    """Draw the item list with Pillow. Coarser than the vector path but always works."""
+    from PIL import Image, ImageDraw, ImageFont
+    scale = dpi / 72.0
+    w = int(round(scene["canvas"]["w"] * scale))
+    h = int(round(scene["canvas"]["h"] * scale))
+    img = Image.new("RGB", (w, h), scene["canvas"].get("bg", "#FFFFFF"))
+    draw = ImageDraw.Draw(img)
+    cache = {}
+
+    def font_for(size, cjk):
+        key = (round(size, 2), cjk)
+        if key not in cache:
+            path = fonts.get("cjk") if cjk else fonts.get("latin")
+            try:
+                cache[key] = ImageFont.truetype(path, max(1, int(round(size * scale))))
+            except Exception:
+                cache[key] = ImageFont.load_default()
+        return cache[key]
+
+    for item in scene["items"]:
+        t = item["t"]
+        if t == "rect":
+            box = [item["x"] * scale, item["y"] * scale,
+                   (item["x"] + item["w"]) * scale, (item["y"] + item["h"]) * scale]
+            draw.rounded_rectangle(box, radius=(item.get("r") or 0) * scale,
+                                   fill=item.get("fill"), outline=item.get("stroke"),
+                                   width=max(1, int(round(item.get("sw", 0.5) * scale))))
+        elif t == "line":
+            draw.line([item["x1"] * scale, item["y1"] * scale,
+                       item["x2"] * scale, item["y2"] * scale],
+                      fill=item.get("stroke", "#333"), width=max(1, int(round(item.get("sw", 0.5) * scale))))
+        elif t == "poly":
+            pts = [(x * scale, y * scale) for x, y in item["pts"]]
+            if item.get("closed"):
+                draw.polygon(pts, fill=item.get("fill"), outline=item.get("stroke"))
+            else:
+                draw.line(pts, fill=item.get("stroke", "#333"),
+                          width=max(1, int(round(item.get("sw", 0.5) * scale))), joint="curve")
+        elif t == "ellipse":
+            box = [(item["cx"] - item["rx"]) * scale, (item["cy"] - item["ry"]) * scale,
+                   (item["cx"] + item["rx"]) * scale, (item["cy"] + item["ry"]) * scale]
+            draw.ellipse(box, fill=item.get("fill"), outline=item.get("stroke"))
+        elif t == "text":
+            has_cjk = any("\u3000" <= ch <= "\u9fff" or "\uff00" <= ch <= "\uffef" for ch in item["s"])
+            fnt = font_for(item["size"], has_cjk)
+            anchor = {"start": "ls", "middle": "ms", "end": "rs"}.get(item.get("anchor", "start"), "ls")
+            draw.text((item["x"] * scale, item["y"] * scale), item["s"], font=fnt,
+                      fill=item.get("fill", "#1A1A1A"), anchor=anchor)
+    img.save(png_path, format="PNG", dpi=(dpi, dpi))
+    return {"path": png_path, "width": w, "height": h, "dpi": dpi, "mode": "RGB",
+            "renderer": "pil", "bytes": os.path.getsize(png_path)}
+
+
+def contact_sheet(png_paths: list[str], out_path: str, cols: int = 4, thumb_w: int = 640) -> dict:
+    """One image holding every slide preview - the thing a reviewer actually opens."""
+    from PIL import Image
+    if not png_paths:
+        return {"path": None, "tiles": 0}
+    thumbs = []
+    for p in png_paths:
+        img = Image.open(p).convert("RGB")
+        ratio = thumb_w / img.width
+        thumbs.append(img.resize((thumb_w, int(round(img.height * ratio))), Image.LANCZOS))
+    rows = (len(thumbs) + cols - 1) // cols
+    gap, pad = 12, 16
+    tile_h = max(t.height for t in thumbs)
+    sheet_w = cols * thumb_w + (cols + 1) * gap
+    sheet_h = rows * tile_h + (rows + 1) * gap + pad
+    sheet = Image.new("RGB", (sheet_w, sheet_h), "#E9ECF1")
+    for i, t in enumerate(thumbs):
+        r, c = divmod(i, cols)
+        x = gap + c * (thumb_w + gap)
+        y = gap + r * (tile_h + gap)
+        sheet.paste(t, (x, y))
+    sheet.save(out_path, format="PNG", optimize=True)
+    return {"path": out_path, "tiles": len(thumbs), "width": sheet.width, "height": sheet.height,
+            "bytes": os.path.getsize(out_path)}
