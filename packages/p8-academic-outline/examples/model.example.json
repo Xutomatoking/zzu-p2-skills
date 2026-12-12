@@ -1,0 +1,55 @@
+{
+  "slides": [
+    {
+      "claim": "Figure 2 shows a 19% drop in evening electricity use.",
+      "evidence": {
+        "quote": "Figure 2 shows a 19% drop in evening electricity use."
+      },
+      "why": "用原始数据支撑主要结论",
+      "question": "哪个数值或图表支持这项判断？"
+    },
+    {
+      "claim": "Four library rooms took part in a lighting trial.",
+      "evidence": {
+        "quote": "Four library rooms took part in a lighting trial."
+      },
+      "why": "界定这项研究要回答的问题",
+      "question": "这项观察适用于什么场景？"
+    },
+    {
+      "claim": "Only evening sessions were observed during the trial.",
+      "evidence": {
+        "quote": "Only evening sessions were observed during the trial."
+      },
+      "why": "交代结论的适用范围",
+      "question": "换一个场景还需要补充哪些证据？"
+    },
+    {
+      "claim": "Researchers measured energy use at fifteen-minute intervals.",
+      "evidence": {
+        "quote": "Researchers measured energy use at fifteen-minute intervals."
+      },
+      "why": "说明比较的测量依据",
+      "question": "采样方式会怎样影响可比性？"
+    }
+  ],
+  "audience": "校图书馆管理委员会",
+  "duration_min": 7.0,
+  "slide_budget": 4,
+  "qa_backup": [
+    {
+      "question": "哪个数值或图表支持这项判断？",
+      "claim": "Table 1 lists the opening hours for each room.",
+      "evidence": {
+        "quote": "Table 1 lists the opening hours for each room."
+      }
+    },
+    {
+      "question": "这项观察适用于什么场景？",
+      "claim": "The library retained its existing lamps in all four rooms.",
+      "evidence": {
+        "quote": "The library retained its existing lamps in all four rooms."
+      }
+    }
+  ]
+}

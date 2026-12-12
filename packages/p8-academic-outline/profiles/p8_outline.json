@@ -1,0 +1,12 @@
+{
+  "id": "p8",
+  "name": "学术汇报内容组织",
+  "challenge": "challenge-20870c35",
+  "kind": "deck",
+  "deck_mode": "outline",
+  "deck": {
+    "accent": "#1B5363",
+    "body_pt": 20,
+    "min_pt": 9
+  }
+}

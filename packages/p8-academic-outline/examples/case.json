@@ -1,0 +1,21 @@
+{
+  "case_id": "fixture-p8-lighting",
+  "title": "学术汇报内容组织",
+  "fixture": true,
+  "fixture_note": "自建照明试点示例，仅用于复现任务。",
+  "materials": [
+    "material.md"
+  ],
+  "output_contract": [
+    "outline",
+    "每页主张",
+    "讲稿备注",
+    "来源与定位",
+    "导出检查"
+  ],
+  "constraints": {
+    "audience": "校图书馆管理委员会",
+    "duration_min": 7,
+    "slide_count": 4
+  }
+}
