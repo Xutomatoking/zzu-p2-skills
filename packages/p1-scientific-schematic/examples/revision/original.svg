@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180mm" height="92mm" viewBox="0 0 900 460">
+  <!-- Editable engineering drawing. Keep the source group IDs for revision tracking. -->
+  <title>Cooling loop | sensor correction</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#166c74"/></marker>
+  </defs>
+  <rect width="900" height="460" fill="#fbfaf5"/>
+  <g font-family="Arial, sans-serif" fill="#1b3033">
+    <text x="45" y="57" font-size="36" font-weight="bold">Cooling loop</text>
+    <text x="46" y="89" font-size="18">Flow direction and the downstream sensor readout</text>
+    <path d="M45 112 H855" stroke="#b5c2bd"/>
+    <g id="module-hx"><rect x="46" y="150" width="220" height="117" rx="10" fill="#deebe4"/><text x="67" y="187" font-size="15">THERMAL STAGE</text><text x="67" y="231" font-size="30" font-weight="bold">Exchanger</text></g>
+    <g id="module-probe"><rect x="387" y="150" width="190" height="117" rx="10" fill="#dbeaec"/><text x="408" y="187" font-size="15">MEASUREMENT</text><text x="408" y="231" font-size="30" font-weight="bold">Probe T2</text></g>
+    <g id="module-tank"><rect x="682" y="150" width="172" height="117" rx="10" fill="#e9e8dd"/><text x="702" y="187" font-size="15">RETURN</text><text x="702" y="231" font-size="30" font-weight="bold">Tank</text></g>
+    <path id="flow-hx-probe" d="M374 210 H280" fill="none" stroke="#166c74" stroke-width="4" marker-end="url(#arrow)"/>
+    <path id="flow-probe-tank" d="M588 210 H669" fill="none" stroke="#166c74" stroke-width="4" marker-end="url(#arrow)"/>
+    <g id="reading"><rect x="46" y="314" width="809" height="98" rx="10" fill="#163e43"/><text x="70" y="349" font-size="16" fill="#c7e4df">DOWNSTREAM TEMPERATURE</text><text id="reading-value" x="70" y="390" font-size="32" font-weight="bold" fill="white">28.4 °C</text></g>
+  </g>
+</svg>

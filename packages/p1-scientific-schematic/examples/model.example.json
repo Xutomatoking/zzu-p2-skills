@@ -1,0 +1,285 @@
+{
+  "meta": {
+    "producer": "agent",
+    "profile": "p1",
+    "fixture": true
+  },
+  "zones": [
+    {
+      "id": "condition",
+      "label": "Condition"
+    },
+    {
+      "id": "extracellular",
+      "label": "Extracellular"
+    },
+    {
+      "id": "membrane",
+      "label": "Membrane"
+    },
+    {
+      "id": "cytosol",
+      "label": "Cytosol"
+    },
+    {
+      "id": "nucleus",
+      "label": "Nucleus"
+    },
+    {
+      "id": "unspecified",
+      "label": "Unspecified"
+    }
+  ],
+  "entities": [
+    {
+      "id": "E1",
+      "label": "HIF-1alpha",
+      "kind": "transcription_factor",
+      "zone": "cytosol",
+      "source": {
+        "quote": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity, so hydroxylation is lost, VHL binding fails, and HIF-1alpha protein accumulates in the cytosol."
+      }
+    },
+    {
+      "id": "E2",
+      "label": "PHD2",
+      "kind": "enzyme",
+      "zone": "unspecified",
+      "source": {
+        "quote": "the prolyl hydroxylase PHD2 hydroxylates HIF-1alpha at Pro402 and Pro564"
+      }
+    },
+    {
+      "id": "E3",
+      "label": "VHL",
+      "kind": "ubiquitin_ligase",
+      "zone": "unspecified",
+      "source": {
+        "quote": "VHL targets HIF-1alpha to the proteasome for degradation"
+      }
+    },
+    {
+      "id": "E4",
+      "label": "ARNT",
+      "kind": "transcription_factor",
+      "zone": "nucleus",
+      "source": {
+        "quote": "In the nucleus HIF-1alpha binds the aryl hydrocarbon receptor nuclear translocator ARNT and the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA."
+      }
+    },
+    {
+      "id": "E5",
+      "label": "VEGFA",
+      "kind": "target_gene_product",
+      "zone": "unspecified",
+      "source": {
+        "quote": "the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA"
+      }
+    },
+    {
+      "id": "E6",
+      "label": "LDHA",
+      "kind": "target_gene_product",
+      "zone": "unspecified",
+      "source": {
+        "quote": "the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA"
+      }
+    },
+    {
+      "id": "E7",
+      "label": "VEGFR2",
+      "kind": "receptor",
+      "zone": "unspecified",
+      "source": {
+        "quote": "it activates the receptor VEGFR2 on the same cell in an autocrine manner"
+      }
+    },
+    {
+      "id": "E8",
+      "label": "Hypoxia",
+      "kind": "stimulus",
+      "zone": "condition",
+      "source": {
+        "quote": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity"
+      }
+    },
+    {
+      "id": "E10",
+      "label": "HIF-1alpha/ARNT",
+      "kind": "complex",
+      "zone": "nucleus",
+      "source": {
+        "quote": "In the nucleus HIF-1alpha binds the aryl hydrocarbon receptor nuclear translocator ARNT and the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA."
+      }
+    }
+  ],
+  "relations": [
+    {
+      "id": "R1",
+      "src": "E8",
+      "dst": "E2",
+      "type": "inhibits",
+      "evidence": {
+        "quote": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity"
+      }
+    },
+    {
+      "id": "R2",
+      "src": "E2",
+      "dst": "E1",
+      "type": "modifies",
+      "evidence": {
+        "quote": "the prolyl hydroxylase PHD2 hydroxylates HIF-1alpha at Pro402 and Pro564"
+      }
+    },
+    {
+      "id": "R3",
+      "src": "E3",
+      "dst": "E1",
+      "type": "binds",
+      "evidence": {
+        "quote": "Hydroxylated HIF-1alpha is bound by the von Hippel-Lindau protein VHL"
+      }
+    },
+    {
+      "id": "R4",
+      "src": "E3",
+      "dst": "E1",
+      "type": "degrades",
+      "evidence": {
+        "quote": "VHL targets HIF-1alpha to the proteasome for degradation"
+      }
+    },
+    {
+      "id": "R5",
+      "src": "E1",
+      "dst": "E4",
+      "type": "binds",
+      "evidence": {
+        "quote": "In the nucleus HIF-1alpha binds the aryl hydrocarbon receptor nuclear translocator ARNT"
+      }
+    },
+    {
+      "id": "R6",
+      "src": "E10",
+      "dst": "E5",
+      "type": "activates",
+      "evidence": {
+        "quote": "the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA"
+      }
+    },
+    {
+      "id": "R7",
+      "src": "E10",
+      "dst": "E6",
+      "type": "activates",
+      "evidence": {
+        "quote": "the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA"
+      }
+    },
+    {
+      "id": "R8",
+      "src": "E10",
+      "dst": "E3",
+      "type": "activates",
+      "evidence": {
+        "quote": "The HIF-1alpha/ARNT complex also activates transcription of VHL."
+      }
+    },
+    {
+      "id": "R9",
+      "src": "E5",
+      "dst": "E7",
+      "type": "activates",
+      "evidence": {
+        "quote": "VEGFA protein is secreted into the extracellular space, where it activates the receptor VEGFR2 on the same cell in an autocrine manner."
+      }
+    }
+  ],
+  "unknown": [
+    {
+      "id": "U1",
+      "from": "E7",
+      "to": "E1",
+      "reason": "material states the route from VEGFR2 back to HIF-1alpha was not determined",
+      "text": "The signalling route that would connect VEGFR2 activation back to renewed HIF-1alpha accumulation was not determined in this study.",
+      "evidence": {
+        "quote": "The signalling route that would connect VEGFR2 activation back to renewed HIF-1alpha accumulation was not determined in this study."
+      }
+    }
+  ],
+  "numerics": [
+    {
+      "id": "N1",
+      "value": "21",
+      "unit": "% O2",
+      "entity": null,
+      "source": {
+        "quote": "Under normoxia (21% O2) the prolyl hydroxylase PHD2 hydroxylates HIF-1alpha at Pro402 and Pro564"
+      }
+    },
+    {
+      "id": "N2",
+      "value": "1",
+      "unit": "% O2",
+      "entity": null,
+      "source": {
+        "quote": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity"
+      }
+    },
+    {
+      "id": "N3",
+      "value": "24",
+      "unit": "h",
+      "entity": null,
+      "source": {
+        "quote": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity"
+      }
+    },
+    {
+      "id": "N4",
+      "value": "2.4",
+      "unit": "fold",
+      "entity": "E5",
+      "source": {
+        "quote": "VEGFA mRNA increased 2.4-fold relative to normoxic controls"
+      }
+    },
+    {
+      "id": "N5",
+      "value": "0.003",
+      "unit": "P",
+      "entity": "E5",
+      "source": {
+        "quote": "VEGFA mRNA increased 2.4-fold relative to normoxic controls (mean of n = 3 independent donors, P = 0.003, two-tailed t-test)"
+      }
+    }
+  ],
+  "uncertainty": [
+    {
+      "item": "E2",
+      "reason": "compartment_not_established_by_quote",
+      "quote": "the prolyl hydroxylase PHD2 hydroxylates HIF-1alpha at Pro402 and Pro564"
+    },
+    {
+      "item": "E3",
+      "reason": "compartment_not_established_by_quote",
+      "quote": "VHL targets HIF-1alpha to the proteasome for degradation"
+    },
+    {
+      "item": "E5",
+      "reason": "compartment_not_established_by_quote",
+      "quote": "the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA"
+    },
+    {
+      "item": "E6",
+      "reason": "compartment_not_established_by_quote",
+      "quote": "the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA"
+    },
+    {
+      "item": "E7",
+      "reason": "compartment_not_established_by_quote",
+      "quote": "it activates the receptor VEGFR2 on the same cell in an autocrine manner"
+    }
+  ]
+}

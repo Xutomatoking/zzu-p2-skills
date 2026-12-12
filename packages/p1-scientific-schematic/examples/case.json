@@ -1,0 +1,38 @@
+{
+  "case_id": "fixture-p1-hif1a-loop",
+  "title": "Hypoxia-induced HIF-1alpha stabilization and VHL feedback (self-built fixture)",
+  "fixture": true,
+  "fixture_note": "Self-built same-shaped example. Not an official case, not a formal answer.",
+  "output_contract": [
+    "图稿",
+    "实体关系表",
+    "图例与数据映射",
+    "导出检查",
+    "来源与定位",
+    "未确定项与限制"
+  ],
+  "constraints": {
+    "canvas_mm": [
+      180,
+      120
+    ],
+    "min_dpi": 600,
+    "formats": [
+      "svg",
+      "pdf",
+      "png",
+      "tiff"
+    ],
+    "color": "colorblind-safe, <=8 categorical",
+    "journal": "Elsevier double-column, sans-serif labels >=6 pt at final size",
+    "panels": [
+      "A",
+      "B"
+    ],
+    "language": "English labels, source text English"
+  },
+  "materials": [
+    "material.md"
+  ],
+  "task": "Redraw Figure 3 as an editable two-panel relationship schematic (normoxia / hypoxia) that keeps every entity and relation traceable to the source text."
+}

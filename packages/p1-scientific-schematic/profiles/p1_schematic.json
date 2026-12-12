@@ -1,0 +1,200 @@
+{
+  "id": "p1",
+  "name": "Scientific schematic (relationship diagram)",
+  "challenge": "challenge-98e5a474",
+  "kind": "figure",
+  "canvas": {
+    "w_mm": 180,
+    "h_mm": 120,
+    "dpi": 600,
+    "margin_mm": 5,
+    "bg": "#FFFFFF"
+  },
+  "type": {
+    "title": 8.5,
+    "entity": 7.0,
+    "note": 6.0,
+    "panel": 9.0,
+    "zone_label": 6.0,
+    "leading": 1.25,
+    "min_pt": 5.5
+  },
+  "stroke": {
+    "box": 0.7,
+    "flow": 0.9,
+    "hair": 0.35,
+    "zone": 0.5
+  },
+  "palette": [
+    "#0072B2",
+    "#E69F00",
+    "#009E73",
+    "#D55E00",
+    "#56B4E9",
+    "#CC79A7",
+    "#F0E442",
+    "#666666"
+  ],
+  "layout": {
+    "grammar": "lanes",
+    "direction": "LR",
+    "gap_x": 12,
+    "gap_y": 6,
+    "node_pad_x": 5,
+    "node_pad_y": 3,
+    "max_node_pt": 92,
+    "feedback_offset": 9,
+    "title": true,
+    "legend": true,
+    "footnote": true,
+    "auto_panels": true,
+    "panels": [
+      "A",
+      "B"
+    ],
+    "legend_mode": "horizontal",
+    "kind_order": [
+      "stimulus",
+      "enzyme",
+      "ubiquitin_ligase",
+      "transcription_factor",
+      "target_gene_product",
+      "receptor",
+      "complex",
+      "protein"
+    ],
+    "kind_labels": {
+      "stimulus": "Stimulus",
+      "enzyme": "Hydroxylase",
+      "ubiquitin_ligase": "Ubiquitin ligase",
+      "transcription_factor": "Transcription factor",
+      "target_gene_product": "Target gene product",
+      "receptor": "Receptor",
+      "complex": "Complex",
+      "protein": "Protein"
+    },
+    "kind_shapes": {
+      "stimulus": "round",
+      "enzyme": "round",
+      "ubiquitin_ligase": "round",
+      "transcription_factor": "round",
+      "target_gene_product": "round",
+      "receptor": "round",
+      "complex": "round",
+      "protein": "round"
+    }
+  },
+  "cim": {
+    "max_entities": 14,
+    "default_zone": "main",
+    "palette": [
+      "#0072B2",
+      "#E69F00",
+      "#009E73",
+      "#D55E00",
+      "#56B4E9",
+      "#CC79A7",
+      "#F0E442",
+      "#666666"
+    ],
+    "kind_rules": [
+      [
+        "vegfr|egfr|receptor$",
+        "receptor"
+      ],
+      [
+        "vegf|ldha|ldh|target_gene",
+        "target_gene_product"
+      ],
+      [
+        "hydroxylase|kinase|synthase|oxidase",
+        "enzyme"
+      ],
+      [
+        "phd2|phd",
+        "enzyme"
+      ],
+      [
+        "vhl|ligase|ubiquitin",
+        "ubiquitin_ligase"
+      ],
+      [
+        "hif|arnt|p53|nf-?kb|stat|foxo",
+        "transcription_factor"
+      ],
+      [
+        "hypoxia|anoxia|ischemi|starvation|stress|stimulus",
+        "stimulus"
+      ],
+      [
+        "proteasome|ribosome|complex",
+        "complex"
+      ]
+    ],
+    "zone_rules": [
+      [
+        "hypoxia|normoxia|anoxia|oxygen tension",
+        "condition"
+      ],
+      [
+        "extracellular|secreted|into the (?:extracellular|medium)|outside the cell",
+        "extracellular"
+      ],
+      [
+        "nucleus|nuclear",
+        "nucleus"
+      ],
+      [
+        "membrane|cell surface|plasma",
+        "membrane"
+      ],
+      [
+        "cytosol",
+        "cytosol"
+      ],
+      [
+        "cytoplasm",
+        "cytoplasm"
+      ]
+    ],
+    "zone_labels": {
+      "condition": "Condition",
+      "cytosol": "Cytosol",
+      "cytoplasm": "Cytoplasm",
+      "nucleus": "Nucleus",
+      "extracellular": "Extracellular",
+      "membrane": "Membrane",
+      "main": ""
+    },
+    "legend_order": [
+      "stimulus",
+      "enzyme",
+      "ubiquitin_ligase",
+      "transcription_factor",
+      "target_gene_product",
+      "receptor",
+      "complex"
+    ],
+    "legend_labels": {}
+  },
+  "exports": {
+    "formats": [
+      "svg",
+      "pdf",
+      "png",
+      "tiff"
+    ],
+    "dpi": 600,
+    "preview_dpi": 150,
+    "colorspace": "RGB"
+  },
+  "qa": {
+    "min_font_pt": 5.5,
+    "max_overlaps": 0,
+    "max_text_overflow": 0,
+    "max_offcanvas": 0,
+    "max_edge_crossings": 8,
+    "min_anchored_ratio": 0.9,
+    "requires_relations": true
+  }
+}

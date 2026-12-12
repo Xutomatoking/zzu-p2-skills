@@ -1,0 +1,24 @@
+{
+  "constraints": {
+    "canvas_mm": [
+      180,
+      92
+    ],
+    "dpi": 600
+  },
+  "output_contract": [
+    "图稿",
+    "导出检查",
+    "来源与定位",
+    "未确定项与限制"
+  ],
+  "materials": [
+    "original.svg",
+    "material.md"
+  ],
+  "case_id": "P1-local-revision",
+  "svg_revision": {
+    "plan": "plan.json",
+    "source": "original.svg"
+  }
+}
