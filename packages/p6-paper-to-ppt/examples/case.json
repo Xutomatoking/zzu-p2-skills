@@ -1,0 +1,26 @@
+{
+  "case_id": "fixture-p6-hif1a-talk",
+  "title": "From fixture paper to a 12-minute lab-meeting deck",
+  "fixture": true,
+  "fixture_note": "Self-built same-shaped example. Not an official case, not a formal answer.",
+  "output_contract": [
+    "页面大纲",
+    "每页主张",
+    "图表引用",
+    "讲稿备注",
+    "导出与渲染检查",
+    "来源与定位"
+  ],
+  "constraints": {
+    "audience": "lab meeting (peers, familiar with hypoxia biology)",
+    "duration_min": 12,
+    "slide_count": 10,
+    "template": null,
+    "slide_size": "16:9",
+    "language": "English slide text, Chinese speaker notes allowed"
+  },
+  "materials": [
+    "material.md"
+  ],
+  "task": "Turn the fixture paper into a 10-slide, 12-minute lab-meeting deck where each slide carries one claim and one traceable piece of evidence."
+}

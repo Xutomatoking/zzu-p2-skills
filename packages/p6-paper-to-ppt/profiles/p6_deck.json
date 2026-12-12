@@ -1,0 +1,49 @@
+{
+  "id": "p6",
+  "name": "Paper to academic deck",
+  "challenge": "ppt-c7b80f0d",
+  "kind": "deck",
+  "canvas": {"w_mm": 338.7, "h_mm": 190.5, "dpi": 150, "margin_mm": 19.8, "bg": "#FFFFFF"},
+  "palette": ["#12355B", "#0072B2", "#E69F00", "#009E73", "#D55E00", "#56B4E9", "#CC79A7"],
+  "deck": {
+    "accent": "#12355B",
+    "body_pt": 20,
+    "min_pt": 9
+  },
+  "type": {"title": 8.5, "entity": 7.0, "note": 6.0, "panel": 9.0, "zone_label": 6.0,
+           "leading": 1.25, "min_pt": 5.5},
+  "stroke": {"box": 0.7, "flow": 0.9, "hair": 0.35, "zone": 0.5},
+  "figure_base": {
+    "canvas": {"w_mm": 150, "h_mm": 55, "dpi": 300, "margin_mm": 4},
+    "type": {"title": 0.1, "entity": 5.4, "note": 4.6, "panel": 5.6, "zone_label": 4.4,
+             "leading": 1.2, "min_pt": 4.0},
+    "stroke": {"box": 0.55, "flow": 0.75, "hair": 0.3, "zone": 0.35}
+  },
+  "cim": {
+    "max_entities": 9,
+    "default_zone": "cytosol",
+    "palette": ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#56B4E9", "#CC79A7", "#F0E442"],
+    "kind_rules": [
+      ["vegfr|egfr|receptor$", "receptor"],
+      ["vegf|ldha|ldh|target_gene", "target_gene_product"],
+      ["hydroxylase|kinase|synthase|oxidase", "enzyme"],
+      ["phd2|phd", "enzyme"],
+      ["vhl|ligase|ubiquitin", "ubiquitin_ligase"],
+      ["hif|arnt|p53|nf-?kb|stat|foxo", "transcription_factor"],
+      ["hypoxia|anoxia|ischemi|starvation|stress|stimulus", "stimulus"]
+    ],
+    "zone_rules": [
+      ["hypoxia|normoxia|anoxia|oxygen tension", "condition"],
+      ["extracellular|secreted|into the (?:extracellular|medium)", "extracellular"],
+      ["nucleus|nuclear", "nucleus"],
+      ["membrane|cell surface|plasma", "membrane"],
+      ["cytosol|cytoplasm", "cytosol"]
+    ],
+    "zone_labels": {"condition": "Condition", "cytosol": "Cytosol", "nucleus": "Nucleus",
+                    "extracellular": "Extracellular", "membrane": "Membrane", "main": "Main"},
+    "legend_order": ["stimulus", "enzyme", "ubiquitin_ligase", "transcription_factor",
+                     "target_gene_product", "receptor"]
+  },
+  "exports": {"formats": ["pptx", "pdf", "png"], "dpi": 300, "preview_dpi": 150},
+  "qa": {"min_font_pt": 9.0, "slide_count": null, "note_jaccard_max": 0.5}
+}
