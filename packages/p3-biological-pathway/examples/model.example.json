@@ -1,0 +1,127 @@
+{
+  "entities": [
+    {
+      "id": "E1",
+      "label": "PYR1",
+      "kind": "receptor",
+      "source": {
+        "locator": "S1:p1#b01",
+        "quote": "In this illustrative plant model, the receptor PYR1 is in the cytosol."
+      },
+      "zone": "cytosol"
+    },
+    {
+      "id": "E2",
+      "label": "PP2C",
+      "kind": "phosphatase",
+      "source": {
+        "locator": "S1:p1#b01",
+        "quote": "The phosphatase PP2C is in the cytosol."
+      },
+      "zone": "cytosol"
+    },
+    {
+      "id": "E3",
+      "label": "SnRK2",
+      "kind": "kinase",
+      "source": {
+        "locator": "S1:p1#b01",
+        "quote": "The kinase SnRK2 is in the cytosol."
+      },
+      "zone": "cytosol"
+    },
+    {
+      "id": "E4",
+      "label": "ABF2",
+      "kind": "transcription factor",
+      "source": {
+        "locator": "S1:p1#b01",
+        "quote": "The transcription factor ABF2 is in the nucleus."
+      },
+      "zone": "nucleus"
+    }
+  ],
+  "relations": [
+    {
+      "id": "R1",
+      "src": "E1",
+      "dst": "E2",
+      "type": "inhibits",
+      "polarity": "-",
+      "confidence": "verified",
+      "evidence": {
+        "locator": "S1:p1#b02",
+        "quote": "PYR1 inhibits PP2C."
+      },
+      "verb": "inhibits"
+    },
+    {
+      "id": "R2",
+      "src": "E2",
+      "dst": "E3",
+      "type": "inhibits",
+      "polarity": "-",
+      "confidence": "verified",
+      "evidence": {
+        "locator": "S1:p1#b02",
+        "quote": "PP2C inhibits SnRK2."
+      },
+      "verb": "inhibits"
+    },
+    {
+      "id": "R3",
+      "src": "E3",
+      "dst": "E4",
+      "type": "activates",
+      "polarity": "+",
+      "confidence": "verified",
+      "evidence": {
+        "locator": "S1:p1#b02",
+        "quote": "SnRK2 activates ABF2."
+      },
+      "verb": "activates"
+    },
+    {
+      "id": "R4",
+      "src": "E4",
+      "dst": "E1",
+      "type": "unknown",
+      "polarity": "?",
+      "confidence": "inferred",
+      "evidence": {
+        "locator": "S1:p1#b03",
+        "quote": "Whether ABF2 activates PYR1 remains unknown."
+      },
+      "verb": "activates",
+      "direction": "undetermined"
+    }
+  ],
+  "numerics": [],
+  "zones": [
+    {
+      "id": "cytosol",
+      "label": "Cytosol"
+    },
+    {
+      "id": "nucleus",
+      "label": "Nucleus"
+    },
+    {
+      "id": "unspecified",
+      "label": "Unspecified"
+    }
+  ],
+  "unknown": [
+    {
+      "id": "U1",
+      "text": "Whether ABF2 activates PYR1 remains unknown.",
+      "reason": "material states this link is undetermined",
+      "evidence": {
+        "locator": "S1:p1#b03",
+        "quote": "Whether ABF2 activates PYR1 remains unknown."
+      },
+      "from": "E4",
+      "to": "E1"
+    }
+  ]
+}

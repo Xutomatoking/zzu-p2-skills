@@ -1,0 +1,112 @@
+{
+  "kind": "figure",
+  "canvas": {
+    "w_mm": 160,
+    "h_mm": 80,
+    "margin_mm": 5,
+    "dpi": 600,
+    "bg": "#FFFFFF"
+  },
+  "type": {
+    "title": 12,
+    "entity": 10,
+    "note": 8,
+    "panel": 11,
+    "zone_label": 8,
+    "min_pt": 6
+  },
+  "stroke": {
+    "box": 0.8,
+    "flow": 1.2,
+    "hair": 0.5,
+    "zone": 0.5
+  },
+  "palette": [
+    "#246385",
+    "#CB703B",
+    "#487A65",
+    "#8B638A"
+  ],
+  "layout": {
+    "panel_label": "A",
+    "auto_panels": false,
+    "footnote": true,
+    "grammar": "lanes",
+    "zone_gutter": true,
+    "bar_gap": 3,
+    "edge_label_offset": 3,
+    "gap_y": 13,
+    "caption": "Arrow = activation     T-bar = inhibition     Dashed ? = undetermined"
+  },
+  "exports": {
+    "formats": [
+      "svg",
+      "pdf",
+      "png",
+      "tiff"
+    ],
+    "dpi": 600,
+    "preview_dpi": 150
+  },
+  "qa": {
+    "min_font_pt": 6,
+    "max_overlaps": 0,
+    "max_text_overflow": 0,
+    "max_offcanvas": 0,
+    "requires_relations": true
+  },
+  "id": "p3",
+  "name": "生物机制图",
+  "challenge": "challenge-83d4f050",
+  "cim": {
+    "resolve_unknown": true,
+    "default_zone": "unspecified",
+    "zone_rules": [
+      [
+        "cytosol|细胞溶胶",
+        "cytosol"
+      ],
+      [
+        "cytoplasm|细胞质",
+        "cytoplasm"
+      ],
+      [
+        "nucleus|细胞核",
+        "nucleus"
+      ],
+      [
+        "mitochondri(?:on|a)|线粒体",
+        "mitochondrion"
+      ],
+      [
+        "chloroplast|叶绿体",
+        "chloroplast"
+      ]
+    ],
+    "zone_labels": {
+      "cytosol": "Cytosol",
+      "cytoplasm": "Cytoplasm",
+      "nucleus": "Nucleus",
+      "mitochondrion": "Mitochondrion",
+      "chloroplast": "Chloroplast"
+    },
+    "kind_rules": [
+      [
+        "^pyr",
+        "receptor"
+      ],
+      [
+        "^pp2",
+        "phosphatase"
+      ],
+      [
+        "^snrk",
+        "kinase"
+      ],
+      [
+        "^abf",
+        "transcription factor"
+      ]
+    ]
+  }
+}

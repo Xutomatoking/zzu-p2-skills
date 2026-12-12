@@ -1,0 +1,17 @@
+{
+  "case_id": "fixture-p3-plant-signaling",
+  "fixture": true,
+  "fixture_note": "自建的植物信号教学模型，非官方案例。",
+  "title": "Plant signaling across two compartments",
+  "materials": [
+    "material.md"
+  ],
+  "output_contract": [
+    "机制图",
+    "实体与关系清单",
+    "图例",
+    "未确定连接",
+    "来源与定位",
+    "导出检查"
+  ]
+}
