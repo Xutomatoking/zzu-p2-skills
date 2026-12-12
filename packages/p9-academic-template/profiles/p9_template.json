@@ -1,0 +1,12 @@
+{
+  "id": "p9",
+  "name": "学术幻灯片模板适配",
+  "challenge": "ppt-710fbc72",
+  "kind": "deck",
+  "deck_mode": "template",
+  "deck": {
+    "evidence": true,
+    "body_pt": 20,
+    "min_pt": 9
+  }
+}

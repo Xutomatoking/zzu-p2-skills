@@ -1,0 +1,31 @@
+{
+  "slides": [
+    {
+      "claim": "Four library rooms took part in a lighting trial.",
+      "evidence": {
+        "quote": "Four library rooms took part in a lighting trial."
+      },
+      "no": 1,
+      "minutes": 2.0,
+      "notes": "展示原文后，请听众根据页内定位核对这一主张的适用条件。"
+    },
+    {
+      "claim": "Figure 2 shows a 19% drop in evening electricity use.",
+      "evidence": {
+        "quote": "Figure 2 shows a 19% drop in evening electricity use."
+      },
+      "no": 2,
+      "minutes": 2.0,
+      "notes": "展示原文后，请听众根据页内定位核对这一主张的适用条件。"
+    },
+    {
+      "claim": "Only evening sessions were observed during the trial.",
+      "evidence": {
+        "quote": "Only evening sessions were observed during the trial."
+      },
+      "no": 3,
+      "minutes": 2.0,
+      "notes": "展示原文后，请听众根据页内定位核对这一主张的适用条件。"
+    }
+  ]
+}

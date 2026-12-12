@@ -1,0 +1,26 @@
+{
+  "case_id": "fixture-p9-lighting",
+  "title": "学术幻灯片模板适配",
+  "fixture": true,
+  "fixture_note": "自建照明试点示例，仅用于复现任务。",
+  "materials": [
+    "material.md"
+  ],
+  "output_contract": [
+    "template_report",
+    "每页主张",
+    "讲稿备注",
+    "来源与定位",
+    "导出检查"
+  ],
+  "constraints": {
+    "template": "template.pptx",
+    "layouts": [
+      "Research finding",
+      "Research finding",
+      "Discussion"
+    ],
+    "slide_count": 3,
+    "duration_min": 6
+  }
+}
