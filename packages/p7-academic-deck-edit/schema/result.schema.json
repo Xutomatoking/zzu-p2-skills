@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "sci-core result.json",
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "reason_code",
+    "reason",
+    "artifacts",
+    "export_checks",
+    "qa",
+    "sources",
+    "uncertainty",
+    "change_log",
+    "_contract_report"
+  ],
+  "properties": {
+    "case_id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "success",
+        "partial",
+        "failed",
+        "refused",
+        "prepared"
+      ]
+    },
+    "reason_code": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^(semantic_incomplete|no_readable_material|missing_input:[a-z0-9_]+|parse_error:[a-z0-9]+|constraint_conflict|internal_error)$"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "artifacts": {
+      "type": "object",
+      "properties": {
+        "editable": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exports": {
+          "type": "array"
+        }
+      }
+    },
+    "export_checks": {
+      "type": "object"
+    },
+    "qa": {
+      "type": "object"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "uncertainty": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "change_log": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "_contract_report": {
+      "type": "object",
+      "required": [
+        "fields",
+        "covered",
+        "fallback"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

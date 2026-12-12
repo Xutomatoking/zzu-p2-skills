@@ -1,0 +1,30 @@
+{
+  "edits": [
+    {
+      "op": "shorten",
+      "slide_id": 256,
+      "text": "Four library rooms took part in a lighting trial.",
+      "replacement": "Four rooms joined the lighting trial"
+    },
+    {
+      "op": "replace_figure",
+      "slide_id": 257,
+      "text": "Figure 1",
+      "replacement": "Figure 2"
+    },
+    {
+      "op": "emphasis",
+      "slide_id": 257,
+      "text": "19%"
+    },
+    {
+      "op": "reorder",
+      "order": [
+        256,
+        259,
+        257,
+        258
+      ]
+    }
+  ]
+}

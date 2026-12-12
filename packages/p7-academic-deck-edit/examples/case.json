@@ -1,0 +1,63 @@
+{
+  "case_id": "fixture-p7-lighting",
+  "title": "学术幻灯片增量编辑",
+  "fixture": true,
+  "fixture_note": "自建照明试点示例，仅用于复现任务。",
+  "materials": [
+    "material.md"
+  ],
+  "output_contract": [
+    "edit_log",
+    "每页主张",
+    "讲稿备注",
+    "来源与定位",
+    "导出检查"
+  ],
+  "constraints": {
+    "source_deck": "deck.pptx",
+    "slide_count": 4,
+    "duration_min": 6
+  },
+  "edits": [
+    {
+      "op": "shorten",
+      "slide_id": 256,
+      "text": "Four library rooms took part in a lighting trial.",
+      "replacement": "Four rooms joined the lighting trial"
+    },
+    {
+      "op": "replace_figure",
+      "slide_id": 257,
+      "text": "Figure 1",
+      "replacement": "Figure 2"
+    },
+    {
+      "op": "emphasis",
+      "slide_id": 257,
+      "text": "19%"
+    },
+    {
+      "op": "reorder",
+      "order": [
+        256,
+        259,
+        257,
+        258
+      ]
+    }
+  ],
+  "slide_evidence": {
+    "256": {
+      "quote": "Four library rooms took part in a lighting trial."
+    },
+    "257": {
+      "quote": "Figure 2 shows a 19% drop in evening electricity use."
+    },
+    "258": {
+      "quote": "Only evening sessions were observed during the trial."
+    },
+    "259": {
+      "quote": "The library retained its existing lamps in all four rooms."
+    }
+  }
+}

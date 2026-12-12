@@ -1,0 +1,12 @@
+{
+  "id": "p7",
+  "name": "学术幻灯片增量编辑",
+  "challenge": "ppt-6ad93034",
+  "kind": "deck",
+  "deck_mode": "edit",
+  "deck": {
+    "evidence": true,
+    "body_pt": 20,
+    "min_pt": 9
+  }
+}
