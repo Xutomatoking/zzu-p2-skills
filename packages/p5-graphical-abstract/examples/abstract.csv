@@ -1,0 +1,5 @@
+act,label,predecessors
+question,Do fins improve cooling?,
+method,Measure finned block,Do fins improve cooling?
+method,Measure smooth block,Do fins improve cooling?
+result,Finned block cooled faster,Measure finned block|Measure smooth block

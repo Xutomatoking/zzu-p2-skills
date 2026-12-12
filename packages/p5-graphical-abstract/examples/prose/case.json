@@ -1,0 +1,7 @@
+{
+  "case_id": "teaching-paper-strip",
+  "title": "Paper strip bending trial",
+  "materials": ["abstract.txt"],
+  "constraints": {"canvas_px": [1200,675]},
+  "output_contract": ["图形摘要", "实体与关系清单", "来源与定位", "导出检查"]
+}

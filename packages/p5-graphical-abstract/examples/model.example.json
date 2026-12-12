@@ -1,0 +1,93 @@
+{
+  "entities": [
+    {
+      "id": "E1",
+      "label": "Do fins improve cooling?",
+      "kind": "question",
+      "zone": "main",
+      "order": 0,
+      "source": {
+        "locator": "S1:r02",
+        "quote": "question,Do fins improve cooling?,"
+      }
+    },
+    {
+      "id": "E2",
+      "label": "Measure finned block",
+      "kind": "method",
+      "zone": "main",
+      "order": 1,
+      "source": {
+        "locator": "S1:r03",
+        "quote": "method,Measure finned block,Do fins improve cooling?"
+      }
+    },
+    {
+      "id": "E3",
+      "label": "Measure smooth block",
+      "kind": "method",
+      "zone": "main",
+      "order": 1,
+      "source": {
+        "locator": "S1:r04",
+        "quote": "method,Measure smooth block,Do fins improve cooling?"
+      }
+    },
+    {
+      "id": "E4",
+      "label": "Finned block cooled faster",
+      "kind": "result",
+      "zone": "main",
+      "order": 2,
+      "source": {
+        "locator": "S1:r05",
+        "quote": "result,Finned block cooled faster,Measure finned block|Measure smooth block"
+      }
+    }
+  ],
+  "relations": [
+    {
+      "id": "R1",
+      "src": "E1",
+      "dst": "E2",
+      "type": "precedes",
+      "evidence": {
+        "locator": "S1:r03",
+        "quote": "method,Measure finned block,Do fins improve cooling?"
+      }
+    },
+    {
+      "id": "R2",
+      "src": "E1",
+      "dst": "E3",
+      "type": "precedes",
+      "evidence": {
+        "locator": "S1:r04",
+        "quote": "method,Measure smooth block,Do fins improve cooling?"
+      }
+    },
+    {
+      "id": "R3",
+      "src": "E2",
+      "dst": "E4",
+      "type": "precedes",
+      "evidence": {
+        "locator": "S1:r05",
+        "quote": "result,Finned block cooled faster,Measure finned block|Measure smooth block"
+      }
+    },
+    {
+      "id": "R4",
+      "src": "E3",
+      "dst": "E4",
+      "type": "precedes",
+      "evidence": {
+        "locator": "S1:r05",
+        "quote": "result,Finned block cooled faster,Measure finned block|Measure smooth block"
+      }
+    }
+  ],
+  "numerics": [],
+  "zones": [],
+  "unknown": []
+}

@@ -1,0 +1,62 @@
+{
+  "kind": "figure",
+  "canvas": {
+    "w_mm": 101.6,
+    "h_mm": 57.15,
+    "margin_mm": 5,
+    "dpi": 300,
+    "bg": "#FFFFFF"
+  },
+  "type": {
+    "title": 6,
+    "entity": 8.5,
+    "note": 5,
+    "panel": 5.5,
+    "zone_label": 4,
+    "min_pt": 3.5
+  },
+  "stroke": {
+    "box": 0.4,
+    "flow": 0.6,
+    "hair": 0.25,
+    "zone": 0.5
+  },
+  "palette": [
+    "#246385",
+    "#CB703B",
+    "#487A65",
+    "#8B638A"
+  ],
+  "layout": {
+    "auto_panels": false,
+    "footnote": false,
+    "grammar": "three_act",
+    "title": false,
+    "legend": true
+  },
+  "exports": {
+    "formats": [
+      "svg",
+      "pdf",
+      "png",
+      "tiff"
+    ],
+    "dpi": 300,
+    "preview_dpi": 150
+  },
+  "qa": {
+    "min_font_pt": 6,
+    "max_overlaps": 0,
+    "max_text_overflow": 0,
+    "max_offcanvas": 0
+  },
+  "id": "p5",
+  "name": "图形摘要",
+  "challenge": "graphical-abstract-7030fff2",
+  "columns": {
+    "act": "act",
+    "label": "label",
+    "previous": "predecessors"
+  }
+}
+

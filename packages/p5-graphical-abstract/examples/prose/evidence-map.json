@@ -1,0 +1,24 @@
+{
+  "nodes": [
+    {"act": "question", "label": "Which strip bends less?", "locator": "S1:p1#b01"},
+    {"act": "method", "label": "Flat strip", "locator": "S1:p1#b01"},
+    {"act": "method", "label": "Folded strip", "locator": "S1:p1#b01"},
+    {"act": "result", "label": "Folded strip bent less", "locator": "S1:p1#b02", "quote": "In this trial the folded strip bent less."}
+  ],
+  "links": [
+    {"from": "Which strip bends less?", "to": "Flat strip", "locator": "S1:p1#b01"},
+    {"from": "Which strip bends less?", "to": "Folded strip", "locator": "S1:p1#b01"},
+    {"from": "Flat strip", "to": "Folded strip bent less", "locator": "S1:p1#b02"},
+    {"from": "Folded strip", "to": "Folded strip bent less", "locator": "S1:p1#b02"}
+  ],
+  "conditions": [
+    {"label": "Same sheet", "locator": "S1:p1#b01", "quote": "We compared a flat strip and a folded strip made from the same sheet."},
+    {"label": "Same gap", "locator": "S1:p1#b01", "quote": "Both strips bridged the same gap under the same load."},
+    {"label": "Same load", "locator": "S1:p1#b01", "quote": "Both strips bridged the same gap under the same load."}
+  ],
+  "result_scope": {"label": "In this trial", "locator": "S1:p1#b02", "quote": "In this trial the folded strip bent less."},
+  "quantities": [
+    {"label": "Flat strip", "value": "6", "unit": "mm", "locator": "S1:p1#b02", "quote": "The flat strip bent by 6 mm."},
+    {"label": "Folded strip", "value": "2", "unit": "mm", "locator": "S1:p1#b02", "quote": "The folded strip bent by 2 mm."}
+  ]
+}

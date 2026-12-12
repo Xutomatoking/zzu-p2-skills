@@ -1,0 +1,23 @@
+{
+  "case_id": "fixture-p5-finned-block",
+  "title": "Cooling comparison",
+  "fixture": true,
+  "fixture_note": "自建的定性传热教学示例，非官方案例。",
+  "materials": [
+    "abstract.csv"
+  ],
+  "constraints": {
+    "canvas_px": [
+      1200,
+      675
+    ],
+    "max_entities": 8,
+    "max_words_per_label": 6
+  },
+  "output_contract": [
+    "图形摘要",
+    "实体与关系清单",
+    "来源与定位",
+    "导出检查"
+  ]
+}

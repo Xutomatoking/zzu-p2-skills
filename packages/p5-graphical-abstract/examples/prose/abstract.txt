@@ -1,0 +1,3 @@
+Our class asked: which strip bends less? We compared a flat strip and a folded strip made from the same sheet. Both strips bridged the same gap under the same load.
+
+The flat strip bent by 6 mm. The folded strip bent by 2 mm. In this trial the folded strip bent less.
