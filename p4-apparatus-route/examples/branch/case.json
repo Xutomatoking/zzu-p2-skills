@@ -1,0 +1,7 @@
+{
+  "case_id": "teaching-water-bench",
+  "title": "Parallel water collection bench",
+  "materials": ["route.csv"],
+  "constraints": {"canvas_mm": [178, 72]},
+  "output_contract": ["流程图", "实体与关系清单", "步骤数值", "来源与定位", "导出检查"]
+}

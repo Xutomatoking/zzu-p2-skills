@@ -1,0 +1,6 @@
+step,device,from_device,incoming_flow
+1,Header tank,,
+2,Flow meter,Header tank,material
+3,Bypass tube,Header tank,material
+4,Weighing vessel,Flow meter|Bypass tube,material|material
+5,Data logger,Flow meter|Weighing vessel,signal|signal
