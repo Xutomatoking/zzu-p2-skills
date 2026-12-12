@@ -1,0 +1,193 @@
+{
+  "entities": [
+    {
+      "id": "E1",
+      "label": "VEGFA / normoxia",
+      "kind": "normoxia",
+      "zone": "main",
+      "group": "VEGFA",
+      "source": {
+        "locator": "S1:r02",
+        "quote": "VEGFA,normoxia,21,24,1.00,0.08,3,"
+      }
+    },
+    {
+      "id": "E2",
+      "label": "VEGFA / hypoxia",
+      "kind": "hypoxia",
+      "zone": "main",
+      "group": "VEGFA",
+      "source": {
+        "locator": "S1:r03",
+        "quote": "VEGFA,hypoxia,1,24,2.40,0.21,3,0.003"
+      }
+    },
+    {
+      "id": "E3",
+      "label": "LDHA / normoxia",
+      "kind": "normoxia",
+      "zone": "main",
+      "group": "LDHA",
+      "source": {
+        "locator": "S1:r04",
+        "quote": "LDHA,normoxia,21,24,1.00,0.11,3,"
+      }
+    },
+    {
+      "id": "E4",
+      "label": "LDHA / hypoxia",
+      "kind": "hypoxia",
+      "zone": "main",
+      "group": "LDHA",
+      "source": {
+        "locator": "S1:r05",
+        "quote": "LDHA,hypoxia,1,24,1.90,0.17,3,0.011"
+      }
+    }
+  ],
+  "relations": [],
+  "numerics": [
+    {
+      "id": "N1_mean",
+      "value": "1.00",
+      "unit": "fold",
+      "entity": "E1",
+      "source": {
+        "locator": "S1:r02",
+        "quote": "VEGFA,normoxia,21,24,1.00,0.08,3,"
+      }
+    },
+    {
+      "id": "N1_sd",
+      "value": "0.08",
+      "unit": "SD (fold)",
+      "entity": "E1",
+      "source": {
+        "locator": "S1:r02",
+        "quote": "VEGFA,normoxia,21,24,1.00,0.08,3,"
+      }
+    },
+    {
+      "id": "N1_n",
+      "value": "3",
+      "unit": "n",
+      "entity": "E1",
+      "source": {
+        "locator": "S1:r02",
+        "quote": "VEGFA,normoxia,21,24,1.00,0.08,3,"
+      }
+    },
+    {
+      "id": "N2_mean",
+      "value": "2.40",
+      "unit": "fold",
+      "entity": "E2",
+      "source": {
+        "locator": "S1:r03",
+        "quote": "VEGFA,hypoxia,1,24,2.40,0.21,3,0.003"
+      }
+    },
+    {
+      "id": "N2_sd",
+      "value": "0.21",
+      "unit": "SD (fold)",
+      "entity": "E2",
+      "source": {
+        "locator": "S1:r03",
+        "quote": "VEGFA,hypoxia,1,24,2.40,0.21,3,0.003"
+      }
+    },
+    {
+      "id": "N2_n",
+      "value": "3",
+      "unit": "n",
+      "entity": "E2",
+      "source": {
+        "locator": "S1:r03",
+        "quote": "VEGFA,hypoxia,1,24,2.40,0.21,3,0.003"
+      }
+    },
+    {
+      "id": "N2_p",
+      "value": "0.003",
+      "unit": "P",
+      "entity": "E2",
+      "source": {
+        "locator": "S1:r03",
+        "quote": "VEGFA,hypoxia,1,24,2.40,0.21,3,0.003"
+      }
+    },
+    {
+      "id": "N3_mean",
+      "value": "1.00",
+      "unit": "fold",
+      "entity": "E3",
+      "source": {
+        "locator": "S1:r04",
+        "quote": "LDHA,normoxia,21,24,1.00,0.11,3,"
+      }
+    },
+    {
+      "id": "N3_sd",
+      "value": "0.11",
+      "unit": "SD (fold)",
+      "entity": "E3",
+      "source": {
+        "locator": "S1:r04",
+        "quote": "LDHA,normoxia,21,24,1.00,0.11,3,"
+      }
+    },
+    {
+      "id": "N3_n",
+      "value": "3",
+      "unit": "n",
+      "entity": "E3",
+      "source": {
+        "locator": "S1:r04",
+        "quote": "LDHA,normoxia,21,24,1.00,0.11,3,"
+      }
+    },
+    {
+      "id": "N4_mean",
+      "value": "1.90",
+      "unit": "fold",
+      "entity": "E4",
+      "source": {
+        "locator": "S1:r05",
+        "quote": "LDHA,hypoxia,1,24,1.90,0.17,3,0.011"
+      }
+    },
+    {
+      "id": "N4_sd",
+      "value": "0.17",
+      "unit": "SD (fold)",
+      "entity": "E4",
+      "source": {
+        "locator": "S1:r05",
+        "quote": "LDHA,hypoxia,1,24,1.90,0.17,3,0.011"
+      }
+    },
+    {
+      "id": "N4_n",
+      "value": "3",
+      "unit": "n",
+      "entity": "E4",
+      "source": {
+        "locator": "S1:r05",
+        "quote": "LDHA,hypoxia,1,24,1.90,0.17,3,0.011"
+      }
+    },
+    {
+      "id": "N4_p",
+      "value": "0.011",
+      "unit": "P",
+      "entity": "E4",
+      "source": {
+        "locator": "S1:r05",
+        "quote": "LDHA,hypoxia,1,24,1.90,0.17,3,0.011"
+      }
+    }
+  ],
+  "zones": [],
+  "unknown": []
+}

@@ -1,0 +1,30 @@
+{
+  "case_id": "fixture-p2-vegfa-ldha",
+  "title": "VEGFA / LDHA fold change by oxygen condition (self-built fixture)",
+  "fixture": true,
+  "fixture_note": "自建同构示例，非官方案例。",
+  "output_contract": [
+    "图表",
+    "数据映射表",
+    "图例",
+    "统计标注",
+    "导出检查",
+    "来源与定位"
+  ],
+  "constraints": {
+    "canvas_mm": [
+      85,
+      60
+    ],
+    "min_dpi": 600,
+    "formats": [
+      "svg",
+      "pdf",
+      "png"
+    ],
+    "color": "colorblind-safe"
+  },
+  "materials": [
+    "vegfa_ldha.csv"
+  ]
+}

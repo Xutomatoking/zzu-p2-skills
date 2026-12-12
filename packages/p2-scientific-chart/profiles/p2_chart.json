@@ -1,0 +1,62 @@
+{
+  "kind": "figure",
+  "canvas": {
+    "w_mm": 85,
+    "h_mm": 60,
+    "margin_mm": 5,
+    "dpi": 600,
+    "bg": "#FFFFFF"
+  },
+  "type": {
+    "title": 12,
+    "entity": 7,
+    "note": 6,
+    "panel": 11,
+    "zone_label": 8,
+    "min_pt": 6
+  },
+  "stroke": {
+    "box": 0.8,
+    "flow": 1.2,
+    "hair": 0.5,
+    "zone": 0.5
+  },
+  "palette": [
+    "#246385",
+    "#CB703B",
+    "#487A65",
+    "#8B638A"
+  ],
+  "layout": {
+    "grammar": "axes",
+    "axis_label": "Mean fold change (fold)",
+    "error_label": "SD"
+  },
+  "exports": {
+    "formats": [
+      "svg",
+      "pdf",
+      "png",
+      "tiff"
+    ],
+    "dpi": 600,
+    "preview_dpi": 150
+  },
+  "qa": {
+    "min_font_pt": 6,
+    "max_overlaps": 0,
+    "max_text_overflow": 0,
+    "max_offcanvas": 0
+  },
+  "id": "p2",
+  "name": "科研数据图表",
+  "challenge": "challenge-1bd90d8a",
+  "columns": {
+    "group": "gene",
+    "series": "condition",
+    "mean": "mean_fold_change",
+    "sd": "sd",
+    "n": "n",
+    "p": "p_value"
+  }
+}
