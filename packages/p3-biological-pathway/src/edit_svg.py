@@ -116,6 +116,46 @@ def verify_evidence(reference, material_dir):
                 char_end=start+len(quote), checked=True)
 
 
+def verify_replacement(edit, ref):
+    """Check the new wording separately from the existence of its source line."""
+    text = edit["after"]
+    if edit["field"] != "#text":
+        if edit["field"]=="d":
+            # An exact reversal preserves the two original endpoints and line length.
+            pattern=r"M\s*(-?[\d.]+)\s+(-?[\d.]+)\s*H\s*(-?[\d.]+)"
+            a,b=(re.fullmatch(pattern,v or "") for v in (edit["before"],text))
+            if (a and b and a.groups()==b.groups()[::-1] and
+                    ref.get("certainty")!="uncertain" and
+                    re.search(r"\bfrom\b.+\bto\b|从.+到",ref["quote"],re.I)):
+                return "reversed_line_requires_review"
+            raise ValueError("Path geometry and direction require a source-bound rebuild")
+        if edit["field"] not in {"fill","stroke","marker-start","marker-end","stroke-dasharray","id"}:
+            raise ValueError("Direct geometry edits are unsupported. Rebuild from source data and scale or the connection model.")
+        if edit["field"] in ("marker-start", "marker-end") and text:
+            if ref.get("certainty") == "uncertain":
+                raise ValueError("An uncertain relation cannot acquire a directional marker")
+            if (("inhibition" in text and re.search(r"\bactivates?\b|激活", ref["quote"], re.I))
+                    or ("activation" in text and re.search(r"\binhibits?\b|抑制", ref["quote"], re.I))):
+                raise ValueError("Arrow polarity contradicts the cited relation")
+        return "field_and_quote"
+    if text == "?" and ref.get("certainty") == "uncertain":
+        return "uncertainty_symbol"
+    if not text or not text.strip():
+        raise ValueError("Clearing an existing label needs manual review")
+    # Allow typographic spaces but never a substring of another number, a
+    # changed sign, a rounded decimal, or a truncated unit.
+    pattern = r"\s+".join(map(re.escape, text.strip().split()))
+    if re.search(r"\d", text):
+        pattern = re.sub(r"(?<=\d)\\s\+", lambda m: r"\s*", pattern)
+    if not re.search(r"(?<![A-Za-z0-9.+−-])" + pattern +
+                     r"(?![A-Za-z0-9%²³/]|[.,]\d)", ref["quote"]):
+        raise ValueError(f"Replacement {text!r} is not supported by {ref['file']}:{ref['line']}")
+    if re.fullmatch(r"[+−-]?(?:\d+(?:\.\d*)?|\.\d+)", text.strip()) and re.search(
+            r"\d\s*(?:°|%|[a-zA-Z])", edit.get("before") or ""):
+        raise ValueError("The old reading carries a unit. Preserve the unit in the replacement")
+    return "replacement_in_quote"
+
+
 def dump(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -160,6 +200,188 @@ def add_contract(result, case):
                       reason="部分契约字段需要补充材料或人工判读。")
 
 
+def layer_geometry(tree, target, locked):
+    """Work in root user space, writing only the local x of the revised text."""
+    import math
+    import pymupdf
+
+    def numbers(raw):
+        parts = re.split(r"[\s,]+", raw.strip())
+        if any(not re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", p) for p in parts):
+            raise ValueError("non_numeric_coordinates")
+        result = list(map(float, parts))
+        if not all(math.isfinite(x) for x in result):
+            raise ValueError("non_finite_coordinates")
+        return result
+
+    def world(n):
+        ax = ay = 1.
+        bx = by = 0.
+        for a in [*reversed(list(n.iterancestors())), n]:
+            raw = a.get("transform", "").strip()
+            while raw:
+                op = re.match(r"(translate|scale|matrix)\s*\(([^()]*)\)", raw)
+                if not op:
+                    raise ValueError("unsupported_transform")
+                args = numbers(op[2])
+                sx = sy = 1.
+                tx = ty = 0.
+                if op[1] == "translate" and len(args) in (1, 2):
+                    tx, ty = (args+[0.])[:2]
+                elif op[1] == "scale" and len(args) in (1, 2):
+                    sx, sy = args[0], args[-1]
+                elif op[1] == "matrix" and len(args) == 6 and args[1:3] == [0., 0.]:
+                    sx, _, _, sy, tx, ty = args
+                else:
+                    raise ValueError("unsupported_transform")
+                bx, by = bx+ax*tx, by+ay*ty
+                ax, ay = ax*sx, ay*sy
+                if not (1e-6 <= min(ax, ay) and max(ax, ay) <= 1e6 and
+                        max(abs(bx), abs(by)) <= 1e9):
+                    raise ValueError("unsupported_scale")
+                raw = raw[op.end():].lstrip(" ,\t\r\n")
+        return ax, ay, bx, by
+
+    def inherited(n, k, default=""):
+        return next((a.get(k) for a in [n,*n.iterancestors()] if k in a.attrib), default)
+
+    if tree.xpath("//*[@style or @dx or @dy or @textLength or @letter-spacing or @font-weight or "
+                  "@clip-path or @mask or @filter or @transform-origin or @display or @visibility "
+                  "or local-name()='style' or (local-name()='svg' and parent::*)]"):
+        raise ValueError("complex_presentation")
+    panels, obstacles = [], []
+    label = None
+    for n in tree.iter():
+        if not isinstance(n.tag, str):
+            continue
+        tag = etree.QName(n).localname
+        if tag in {"svg","g","title","desc","metadata"}:
+            continue
+        if tag == "defs" or any(etree.QName(a).localname == "defs" for a in n.iterancestors()):
+            continue
+        sx,sy,tx,ty = world(n)
+        def val(k):
+            v, = numbers(n.get(k, "0"))
+            return v
+        x,y = tx+sx*val("x"), ty+sy*val("y")
+        pad = max(sx,sy)*float(inherited(n,"stroke-width","1"))*.5+1
+        if tag == "rect":
+            panels.append((n,x,y,x+sx*val("width"),y+sy*val("height"),pad))
+            continue
+        if tag == "text":
+            if (len(n) or not (n.text or "").isascii() or
+                inherited(n,"font-family") not in ("Arial","Helvetica") or
+                inherited(n,"text-anchor","start") != "start"):
+                raise ValueError("unsupported_text_metrics")
+            size = float(inherited(n,"font-size"))
+            if not 0 < size <= 10000:
+                raise ValueError("unsupported_font_size")
+            width = pymupdf.get_text_length(n.text,fontsize=size)*sx*1.06
+            box = x,y-1.2*size*sy,x+width,y+.4*size*sy
+            if n == target:
+                label = box,width,size*sx,sx,tx
+                continue
+        elif tag == "circle":
+            cx,cy,r = tx+sx*val("cx"),ty+sy*val("cy"),val("r")
+            box = cx-sx*r,cy-sy*r,cx+sx*r,cy+sy*r
+        elif (tag == "path" and not any(inherited(n,k) for k in ("marker","marker-start","marker-mid","marker-end"))
+              and re.fullmatch(r"(?:\s*M[\d.]+\s+[\d.]+(?:\s*[HV][\d.]+)+)+\s*",n.get("d",""))):
+            xs = list(map(float,re.findall(r"[MH]([\d.]+)", n.get("d"))))
+            ys = list(map(float,re.findall(r"(?:M[\d.]+\s+|V)([\d.]+)",n.get("d"))))
+            box = tx+sx*min(xs),ty+sy*min(ys),tx+sx*max(xs),ty+sy*max(ys)
+        elif tag == "line" and not any(inherited(n,k) for k in ("marker","marker-start","marker-end")):
+            u,v = sorted((val("x1"),val("x2")))
+            p,q = sorted((val("y1"),val("y2")))
+            box = tx+sx*u,ty+sy*p,tx+sx*v,ty+sy*q
+        else:
+            raise ValueError("unsupported_obstacle")
+        obstacles.append((*box,pad))
+    if label is None:
+        raise ValueError("no_rendered_text")
+    (x,y,end,bottom),width,em,sx,tx = label
+    candidates = [r for r in panels if r[1]<=x<=r[3] and r[2]<=y and bottom<=r[4]]
+    if len(candidates)!=1:
+        raise ValueError("no_unique_panel")
+    panel,left,top,right,base,pad = candidates[0]
+    if panel.getparent() not in target.iterancestors():
+        raise ValueError("unrelated_panel")
+    for n,a,b,c,d,p in panels:
+        if n!=panel:
+            obstacles.append((a,b,c,d,p))
+    margin = max(pad,.3*em)
+    start = min(x,right-margin-width)
+    if start < left+margin or y < top+pad or bottom > base-pad:
+        raise ValueError("label_does_not_fit")
+    if start != x and locked:
+        raise ValueError("position_locked")
+    if any(a-p < start+width and c+p > start and b-p < bottom and d+p > y
+           for a,b,c,d,p in obstacles):
+        raise ValueError("label_collision")
+    return (f"{(start-tx)/sx:.9f}" if start != x else None,
+            dict(panel_id=panel.get("id"), panel=[left,top,right,base],
+                 label_box=[start,y,start+width,bottom], local_x_scale=sx, local_x_offset=tx))
+
+
+
+def fit_label(tree, node):
+    """Only move an isolated, left-aligned label within its original rectangular panel."""
+    if (etree.QName(node).localname != "text" or not node.text.isascii() or
+            node.get("font-family") not in ("Arial", "Helvetica") or
+            tree.xpath("//*[@transform or @style or @text-anchor or @dx or @dy or @textLength or "
+                       "@letter-spacing or @font-weight or @clip-path or local-name()='style']")):
+        return None
+    graphics = [n for n in tree.iter() if isinstance(n.tag, str)
+                and etree.QName(n).localname not in {"svg","g","title","desc"} and n != node]
+    others = [n for n in graphics if etree.QName(n).localname == "text"]
+    panels = [n for n in graphics if n not in others]
+    import pymupdf
+    try:
+        x,y,size = (float(node.get(k)) for k in ("x","y","font-size"))
+        rects = [n for n in panels if etree.QName(n).localname=="rect"]
+        candidates = [n for n in rects if float(n.get("x",0))<=x<=float(n.get("x",0))+float(n.get("width"))
+                      and float(n.get("y",0))<=y<=float(n.get("y",0))+float(n.get("height"))]
+        if len(candidates)!=1:
+            return None
+        rect = candidates[0]
+        container = rect.getparent()
+        if container not in node.iterancestors():
+            return None
+        for other in others:
+            baseline, font = float(other.get("y")), float(other.get("font-size"))
+            if (len(other) or abs(baseline-y)<1.6*max(size,font)) and (
+                    container in other.iterancestors() or container==tree.getroot()):
+                return None
+        for n in panels:
+            if n in rects:
+                continue
+            tag = etree.QName(n).localname
+            if tag=="circle":
+                low,high = float(n.get("cy"))-float(n.get("r")),float(n.get("cy"))+float(n.get("r"))
+            elif tag=="path" and re.fullmatch(r"(?:\s*M[\d.]+\s+[\d.]+(?:\s*[HV][\d.]+)+)+",n.get("d","")):
+                ys = [float(v) for v in re.findall(r"(?:M[\d.]+\s+|V)([\d.]+)",n.get("d"))]
+                low,high = min(ys),max(ys)
+            else:
+                return None
+            pad = float(n.get("stroke-width",1))+2
+            if high+pad>=y-size*1.2 and low-pad<=y+size*.4:
+                return None
+        left,top,w,h = (float(rect.get(k,0)) for k in ("x","y","width","height"))
+        for other in rects:
+            if other==rect:
+                continue
+            a,b,c,d = (float(other.get(k,0)) for k in ("x","y","width","height"))
+            if a<left+w and a+c>left and b<top+h and b+d>top:
+                return None
+    except (ValueError,TypeError):
+        return None
+    width = pymupdf.get_text_length(node.text,fontsize=size) * 1.04
+    right = left+w-size*0.3
+    if (x+width > right and left+size*0.3 <= right-width < x <= left+w
+            and top+1.2*size <= y <= top+h-0.4*size):
+        return f"{right-width:.3f}"
+    return None
+
+
 def revise(args, case):
     if args.source.resolve().parent == args.out.resolve() or args.plan.resolve().parent == args.out.resolve():
         raise ValueError("Keep the revision output separate from original input files")
@@ -186,10 +408,34 @@ def revise(args, case):
             raise ValueError("Before and after must be strings or null")
         if (node.text if field == "#text" else node.get(field)) != old or old == new:
             raise ValueError(f"Stale or ineffective edit: {edit}")
+        check = verify_replacement(edit, evidence[edit["evidence"]])
         assign(node, field, new)
         touched.add((node, field))
         changes.append((node, field, old))
-        mapped.append(dict(edit, element_xpath=tree.getpath(node), source=evidence[edit["evidence"]]))
+        mapped.append(dict(edit, element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
+                           verification=check))
+    geometry, pending = [], []
+    for edit,node in selected:
+        if edit["field"] != "#text" or etree.QName(node).localname not in {"text","tspan"}:
+            continue
+        locked = (node,"x") in touched or plan.get("lock_positions", False) or node.get("x") is None
+        position = None
+        if tree.xpath("//*[@transform]"):
+            try:
+                position, box = layer_geometry(tree,node,locked)
+                geometry.append(dict(element_xpath=tree.getpath(node), **box))
+            except (ValueError,TypeError,OverflowError) as exc:
+                pending.append(dict(reason="layer_geometry_unverified", detail=str(exc),
+                                    element_xpath=tree.getpath(node)))
+        elif not locked:
+            position = fit_label(tree,node)
+        if position is not None:
+            old = node.get("x")
+            changes.append((node, "x", old))
+            assign(node, "x", position)
+            mapped.append(dict(edit, field="x", before=old, after=position,
+                               element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
+                               verification="automatic_label_fit"))
     validate_svg(tree)
     check_marker_targets(tree)
     amended = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
@@ -204,6 +450,12 @@ def revise(args, case):
         exports = []
         try:
             checks = export(stage / "figure.svg", args.dpi)
+            if "pdf_text_chars" in checks:
+                import pymupdf
+                with pymupdf.open(stage / "figure.pdf") as pdf:
+                    rendered = "".join(pdf[0].get_text().split())
+                checks["missing_replacements"] = [e["after"] for e in mapped if e["field"] == "#text"
+                                                  and "".join(e["after"].split()) not in rendered]
             exports = ["figure.pdf", "figure.png", "figure.tiff"]
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             checks = {"error": str(exc), "renderer_failed": True}
@@ -225,6 +477,23 @@ def revise(args, case):
         result["reason"] = "已按原稿字段完成修订并导出。" if exports else "已生成修订 SVG，矢量导出失败。"
         if not exports:
             result["uncertainty"].append({"reason": "export_unavailable", "detail": checks["error"]})
+        elif checks.get("missing_replacements"):
+            result.update(status="partial", reason_code="constraint_conflict",
+                          reason="PDF 中未能读回完整新标签，请检查画布裁切、字体或文字轮廓化。")
+            result["uncertainty"].append({"reason": "label_readback_failed",
+                                          "labels": checks["missing_replacements"]})
+        if any(row["verification"]=="reversed_line_requires_review" for row in mapped):
+            result.update(status="partial",reason_code="constraint_conflict",
+                          reason="仅验证了线段端点互换，需人工核对方向与设备对应关系。")
+            result["uncertainty"].append({"reason":"endpoint_identity_unverified"})
+            result["qa"]["verified_edits"]=sum(r["verification"]!="reversed_line_requires_review" for r in mapped)
+        if geometry or pending:
+            result["qa"]["layer_geometry"] = geometry
+        if pending:
+            result["uncertainty"].extend(pending)
+            if result["status"] == "success":
+                result.update(status="partial", reason_code="constraint_conflict",
+                              reason="请核查图层坐标、文字边界和相邻图元。")
         add_contract(result, case)
         dump(stage / "result.json", result)
         notes = [f"# 修订记录 · {args.source.name}", ""]

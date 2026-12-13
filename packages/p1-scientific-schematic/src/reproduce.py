@@ -32,10 +32,13 @@ def main() -> int:
     if profile is None:
         print("profile missing: %s" % profile_path, file=sys.stderr)
         return 1
-    if profile.get("id") in ("p1", "p3"):
+    if profile.get("id") in ("p1", "p2", "p3", "p4", "p5"):
         case = read_json(os.path.join(args.input, "case.json"), default={})
         if isinstance(case, dict) and "svg_revision" in case:
-            from edit_svg import run_case
+            if profile.get("id")=="p2":
+                from chart_revision import run_case
+            else:
+                from edit_svg import run_case
             result = run_case(case, args.input, args.out, args.stage)
             print(json_brief(result))
             return 0

@@ -13,12 +13,15 @@ description: 从科研观测或汇总表制作可编辑图表，计算有依据�
   python3 /skills/weekly-skill/src/interval_chart.py /input/observations.csv --mode raw --group station --value level --unit cm --error-kind SD --title "Mean level" --out /app/output
   ```
 
-  若已提供汇总量，改为 `--mode summary --value <均值列> --error-column <误差列> --n-column <样本量列>`。已报告的置信区间用 `--error-kind CI --lower-column 下限列 --upper-column 上限列 --ci-label "95% CI"` 直接绘制；置信水平按原文填写。缺报保留在图和逐组记录中。JSON 对象的记录数组用 `--records-key 键名`，支持每组一个读数数组。需要乘法换算时，指定 `--source-unit W --scale 0.001 --unit kW` 等实际换算关系，均值和误差使用同一比例。单位有平移、需要加权或涉及配对时，先从原材料独立计算，保留过程与原位置。
+  若已提供汇总量，改为 `--mode summary --value <均值列> --error-column <误差列> --n-column <样本量列>`。已报告的置信区间用 `--error-kind CI --lower-column 下限列 --upper-column 上限列 --ci-label "95% CI"` 直接绘制；置信水平按原文填写。缺报保留在图和逐组记录中。JSON 对象的记录数组用 `--records-key 键名`，支持每组一个读数数组。需要乘法换算时，指定 `--source-unit W --scale 0.001 --unit kW` 等实际换算关系，均值和误差使用同一比例。单位有平移时先核算并保留换算记录。配对数据使用下文的受试者级方法。
+- **加权点图。** 原始观测指定 `--weight 权重列 --weight-kind relative --error-kind NONE`，按 Σwx/Σw 计算。只有来源明确为重复次数时才用 `frequency`，按展开后的样本数计算 SD 或 SE。需要误差但权重含义未明时保留均值、注明误差缺失。零权重、缺权重和缺测按原行定位列出，负数和非整数频数拒绝。不得与受试者配对混用。工单在 `interval_chart` 中使用 `weight`、`weight_kind`、`error_kind`，`constraints.canvas_mm` 为宽高毫米数。
 - **已有 SVG 局部修改。** 复制原图，在副本中定位工单涉及的元素。通过原刻度换算新位置，保留未指定的画布、图层、颜色、轴、其他数据和标注。数值和图例同时更新，记录旧值、新值和来源。用 XML 逐节点核对未指定部分。按下列方式由最终 SVG 产生预览，再打开预览检查字体、裁切、坐标与元素一致性。
 
   ```bash
   python3 /skills/weekly-skill/src/figure_exports.py /app/output/figure.svg --dpi 300
   ```
+
+  标准入口也可在 case.json 指定 svg_revision 对象，source 和 plan 指向原图和 JSON 计划。计划含 evidence 与 edits，证据按键提供 file、line（从 1 开始）、quote，每个 edit 增加 evidence 键名，替换文字须在原文连续出现。调整数值应优先从原表重算，单独修订图元不保证统计一致。
 
   对可明确定位的原图，使用 `src/edit_svg.py 原图.svg /app/work/edits.json --out /app/output`。在 edits.json 写入勘误来源 `source_note` 和 `edits` 数组。每项包含定位、`field`、`before`、`after`。字段取 SVG 属性或 `#text`，数值属性用原图的字符串表示。定位可用 `id`、`data-el`、唯一的原 `text`，或 `"match":{"tag":"rect","x":"30","width":"12"}`。每一项须唯一命中并满足旧值。脚本逐项验证、记录变更、反向核对整棵 XML 树，再输出 SVG、PDF、PNG、notes.md 及 edit_log.json。修订数据时须同步修改实际图元、端点、图例或标签；从原刻度换算，不只改标签。
 
@@ -59,3 +62,31 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 | `failed` · `no_readable_material` | 输入目录缺少可引用的正文或数据行。检查文件内容及文字层。 |
 
 XLSX 输入使用各工作表首个非空行作为表头。程序读取列名匹配的数据表，按工作表序号和实际行号定位每条引文。请在 case.json 的 materials 中列出工作簿。
+
+### 区间图交付复核
+
+从 result.json 的 export_checks.binding.groups 按组名、源行定位 SVG 点、均值标注、区间与上下端帽。编辑后可从 src 导入 interval_chart.audit_marks，用原 statistics.json 的 groups 再核对。它检查图元坐标，不独立证明原表统计口径。样本不足时缺失的误差不补零，工单返回 partial。指定 tif 或 tiff 需 Pillow，按 PNG 原尺寸与分辨率无损导出并回读像素。
+
+用 examples/stations 作为输入目录，核对八组点从 −2 至 5、每组 SE 为 1、n 为 2，第四组均值为 1。constraints.min_font_pt 可设置 PDF 实测字号下限；原例为 6 pt。缩小画布后若低于该值应标为 partial。
+
+区间图在六位有效数字无法区分不同统计值时，对冲突值显示可回读的浮点数。图内方括号列出完整 CI 的上下界，也用于标示很短的 SD 或 SE 区间。纵轴仍包含零，差异过小时请读数值。源数据解析使用双精度浮点数，超出该精度的差异无法保证保留。
+
+在工单中设置 constraints.min_font_pt，或在单独调用 interval_chart.py 时使用 --min-font-pt。程序在列宽和行距允许的范围内放大文本，工单仍以 PDF 回读字号判定是否达标。
+
+请单独保留原始 statistics.json。audit_marks(path, groups) 使用原始 groups 中的摘要复核坐标轴和各组 SVG 元素，另核算均值、位置和端帽坐标。更改样式或顺序同样会触发复核。旧统计文件缺少摘要时只做原有几何与数值核对。若统计文件和图同时被替换，无法凭此验证原始出处。
+
+### 已报告的组间比较
+
+在 interval_chart 中设 `"series":"arm","comparisons":"tests.csv"`。相当于命令行 `--series arm --comparisons tests.csv`。组别和系列共同标识每一个点，顺序默认取首次出现的顺序，手动指定 order 时填写如 `North / A` 的完整名称。比较表用 CSV 或 TSV，列名如下。
+
+```csv
+left,left_series,right,right_series,test,p_value,adjustment
+North,A,South,A,Two-sided permutation,0.031746,Bonferroni
+```
+
+无系列列时省略 left_series 和 right_series。可额外提供 source_sha256，每行填写原始观测表的 SHA-256 以核对版本。P 值列填写该校正口径下原文报告的数值或界限，如 `<0.001`。明确未经校正时填写 unadjusted。不要根据误差线猜测检验或显著性。执行器不计算检验、不替代校正，也无法独立验证检验设计。请确认比较表与观测表使用相同的样本、权重、单位处理和统计口径。
+
+组别不存在、缺失均值、同一端点、同一对重复出现、缺少检验或校正、非法 P 值均拒绝绘图。组间比较不能与 where 或 paired_change 合用。图上每条括号独占一行。按结果的 comparisons 核对比较表行、两组观测行及图元编号，按 export_checks.comparisons 复核 PDF 文字及其边界。如版面不足，请扩大画布或拆分比较。
+
+直接修改 SVG 几何属性不予通过。数值或连接发生改变时，从原数据表和坐标尺度或连接模型重新生成，并核对关联标签。
+interval_chart 支持 XLSX，依赖 openpyxl。多工作表用 sheet 或 --sheet 指定，首行作列名，公式须先转为可核验的值。无误差汇总用 summary 和 NONE，不画误差线。

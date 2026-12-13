@@ -1,5 +1,6 @@
 {
   "kind": "figure",
+  "fallback_title": "节点关系与方向",
   "canvas": {
     "w_mm": 160,
     "h_mm": 80,
@@ -62,6 +63,7 @@
     "resolve_unknown": true,
     "default_zone": "unspecified",
     "zone_rules": [
+      ["membrane|细胞膜|质膜", "membrane"],
       [
         "cytosol|细胞溶胶",
         "cytosol"
@@ -84,6 +86,7 @@
       ]
     ],
     "zone_labels": {
+      "membrane": "Membrane",
       "cytosol": "Cytosol",
       "cytoplasm": "Cytoplasm",
       "nucleus": "Nucleus",

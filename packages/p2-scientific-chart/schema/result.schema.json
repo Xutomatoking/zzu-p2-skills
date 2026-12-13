@@ -33,7 +33,7 @@
         "string",
         "null"
       ],
-      "pattern": "^(semantic_incomplete|no_readable_material|missing_input:[a-z0-9_]+|parse_error:[a-z0-9]+|constraint_conflict|internal_error)$"
+      "pattern": "^(semantic_incomplete|unsupported_edit|deliverable_check_failed|export_failed|evidence_incomplete|geometry_unresolved|contract_incomplete|no_readable_material|missing_input:[a-z0-9_]+|parse_error:[a-z0-9]+|constraint_conflict|internal_error)$"
     },
     "reason": {
       "type": "string",

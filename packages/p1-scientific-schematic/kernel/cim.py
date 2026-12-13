@@ -411,9 +411,56 @@ MECHANISM_PHRASES = [
 ]
 
 
-def _arguments(sentence, declared=()):
+def _explicit_chain(sentence, declared):
+    """Split only fully specified, independent clauses. Never inherit a subject."""
+    parts = list(re.finditer(r"[^，,;]+", sentence))
+    if len(parts)<2 or any(not part[0].strip() for part in parts):
+        return []
+    result = []
+    for part in parts:
+        body = part[0].strip()
+        if not re.fullmatch(rf"{WORD}\s*(?:(?:激活|抑制)\s*{WORD}|被\s*{WORD}\s*(?:激活|抑制))[。；.]?", body):
+            return []
+        direct = list(_arguments(body, declared))
+        if len(direct)!=1:
+            return []
+        pair, kind, verb, _, _, _ = direct[0]
+        pos = part.start()+part[0].index(body)
+        result.append((pair,kind,verb,pos,pos+len(body),None))
+    return result
+
+
+def _structural(sentence):
+    m = re.fullmatch(rf"({WORD})\s*(contains?|precedes?|包含|先于)\s*({WORD})[.。]?",sentence)
+    if m and m[1]!=m[3] and _named(m[1]) and _named(m[3]):
+        return (m[1],m[3]),"contains" if m[2] in ("contains","contain","包含") else "precedes",m[2],0,m.end(3),None
+
+
+def _arguments(sentence, declared=(), *, chain=False, schematic=False):
+    if schematic and (fact := _structural(sentence)):
+        yield fact
+        return
+    if chain and re.search(r"[，,;]",sentence) and re.search(r"激活|抑制",sentence):
+        if claims := _explicit_chain(sentence,declared):
+            yield from claims
+            return
     # Match the complete assertion. A question, negation, or qualifying phrase
     # must never become a verified edge merely because it contains the verb.
+    premise_zh = re.match(r"^在条件\s*([A-Z]\d{0,3}|\d{1,4})\s*下[，,]\s*", sentence)
+    if premise_zh:
+        body = sentence[premise_zh.end():]
+        pair = re.fullmatch(rf"({WORD})\s*[和与]\s*({WORD})\s*分别(激活|抑制)\s*({WORD})\s*[和与]\s*({WORD})[。；.]?",body)
+        if pair:
+            labels = [pair[i] for i in (1,2,4,5)]
+            if len(set(labels)) == 4 and all(term in declared or _named(term) for term in labels):
+                for src,dst in zip(labels[:2],labels[2:]):
+                    yield ((src,dst), "activates" if pair[3]=="激活" else "inhibits", pair[3],
+                           0,premise_zh.end()+pair.end(5),"condition "+premise_zh[1])
+            return
+        if re.fullmatch(rf"{WORD}\s*(?:(?:激活|抑制)\s*{WORD}|被\s*{WORD}\s*(?:激活|抑制))[。；.]?", body):
+            for pair,kind,verb,_,last,_ in _arguments(body, declared):
+                yield pair,kind,verb,0,premise_zh.end()+last,"condition " + premise_zh[1]
+        return
     for passive, pattern in ((False, rf"({WORD})\s*(激活|抑制)\s*({WORD})"),
                              (True, rf"({WORD})\s*被\s*({WORD})\s*(激活|抑制)")):
         match = re.fullmatch(pattern + r"[。；.]?", sentence)
@@ -525,10 +572,10 @@ def _stated_location(sent, token, rules):
     """Match a positive location claim about this subject in its own clause."""
     before = re.split(r"[;!?]", sent[:token.start()])[-1]
     if not before.strip():
-        claim = re.fullmatch(r"\s*(?:位于|定位于)\s*(细胞质|细胞核|细胞溶胶|叶绿体|线粒体)[。；.]?",
+        claim = re.fullmatch(r"\s*(?:位于|定位于)\s*(细胞质|胞质|细胞核|细胞溶胶|叶绿体|线粒体|细胞膜|质膜)[。；.]?",
                              sent[token.end():])
         if claim:
-            return _zone_of(claim[1], rules, "")
+            return _zone_of("细胞质" if claim[1]=="胞质" else claim[1], rules, "")
     if UNCERTAIN.search(before) or re.search(r"\b(?:not|never|neither|if|unless)\b", before, re.I):
         return ""
     assertion = re.match(
@@ -551,7 +598,7 @@ def _declared_symbols(records):
     symbols = {m[1] for sentence, _ in records for m in declaration.finditer(sentence)
                if m[1].lower() in NOUN_STOP}
     for sentence, _ in records:
-        match = re.fullmatch(r"([A-Z]{2,12})\s*(?:位于|定位于)\s*(?:细胞质|细胞核|细胞溶胶|叶绿体|线粒体)[。；.]?", sentence)
+        match = re.fullmatch(r"([A-Z]{2,12})\s*(?:位于|定位于)\s*(?:细胞质|胞质|细胞核|细胞溶胶|叶绿体|线粒体|细胞膜|质膜)[。；.]?", sentence)
         if match:
             symbols.add(match[1])
     return symbols
@@ -601,6 +648,69 @@ def _flag_inferred(cim, rel, lhs, rhs):
     notes.append(entry)
 
 
+def _merge_declared_aliases(cim,records):
+    """Resolve only standalone one-to-one declarations after edge verification."""
+    declarations = {}
+    symbols = {e["label"]:e for e in cim["entities"]}
+    for text,anchor in records:
+        match = re.fullmatch(r"([A-Z][A-Z0-9]{1,11})\s*(?:又称|别名为)\s*([A-Z][A-Z0-9]{1,11})[。.]?",text)
+        if match:
+            declarations.setdefault(match[2],{})[match[1]]=anchor
+    principals = {key for group in declarations.values() for key in group}
+    for alias,group in declarations.items():
+        old = symbols.get(alias)
+        if not old:
+            continue
+        key = next(iter(group))
+        main = symbols.get(key)
+        linked = [r for r in cim["relations"] if old["id"] in (r["src"],r["dst"])]
+        if (len(group)!=1 or not main or alias in principals or key in declarations
+                or old.get("zone_source") and old["zone"]!=main["zone"]
+                or any(main["id"] in (r["src"],r["dst"]) for r in linked)
+                or any(e.get("item") in (alias,key) and e.get("reason")=="multiple_compartments"
+                       for e in cim.get("uncertainty",[]))):
+            cim.setdefault("uncertainty",[]).append(dict(reason="ambiguous_alias",item=alias,
+                                                         sources=list(group.values()),excluded=linked))
+            cim["relations"]=[r for r in cim["relations"] if r not in linked]
+            continue
+        main.setdefault("aliases",[]).append(alias)
+        main.setdefault("alias_sources",[]).append(group[key])
+        for relation in linked:
+            for side in ("src","dst"):
+                if relation[side]==old["id"]:
+                    relation[side]=main["id"]
+                    relation.setdefault("alias_sources",[]).append(group[key])
+        for n in cim["numerics"]:
+            if n.get("entity")==old["id"]:
+                n["entity"]=main["id"]
+        for u in cim.get("unknown",[]):
+            for side in ("from","to"):
+                if u.get(side)==old["id"]:
+                    u[side]=main["id"]
+        cim["entities"].remove(old)
+
+
+def _resolve_polarities(cim):
+    """Canonical endpoint pairs can become duplicates or contradictory after alias resolution."""
+    groups = {}
+    for rel in cim["relations"]:
+        if rel["type"] in ("activates", "inhibits") and rel.get("confidence")=="verified":
+            key = (rel["src"], rel["dst"], rel.get("condition"))
+            groups.setdefault(key, []).append(rel)
+    removed = set()
+    for (src,dst,condition), group in groups.items():
+        if len(group)<2:
+            continue
+        if len({r["type"] for r in group})>1:
+            cim.setdefault("uncertainty",[]).append(dict(reason="conflicting_polarity",src=src,
+                dst=dst,condition=condition,excluded=group))
+            removed.update(r["id"] for r in group)
+        else:
+            group[0]["corroboration"] = group[1:]
+            removed.update(r["id"] for r in group[1:])
+    cim["relations"] = [r for r in cim["relations"] if r["id"] not in removed]
+
+
 def admit_relations(cim, materials):
     """Apply the same source-clause parser to resolved proposals before layout."""
     records = list(_sentence_records(materials))
@@ -616,7 +726,10 @@ def admit_relations(cim, materials):
                 and _mentioned(label, source.get("quote", "")) and evidence.verify(source, materials)["ok"]):
             pattern = _label_pattern(label)
             counts[label] = sum(len(pattern.findall(s)) for s, _ in records)
-    admitted = {key for key, node in nodes.items() if counts.get(node.get("label"), 0) >= 2}
+    explicit = {label for sentence,_ in records if (fact := _structural(sentence))
+                for label in fact[0]} if cim.get("meta",{}).get("profile")=="p1" else set()
+    admitted = {key for key, node in nodes.items() if counts.get(node.get("label"), 0) >= 2
+                or (node.get("label") in explicit and counts.get(node["label"]))}
     cim["entities"] = [nodes[key] for key in nodes if key in admitted]
     for node in cim["entities"]:
         node["count"] = counts[node["label"]]
@@ -655,8 +768,8 @@ def admit_relations(cim, materials):
                     plausible = _supports_inference(quote, lhs, rhs)
             if bounded and len(window) == 1:
                 sent, offset = window[0]
-                for pair, kind, word, first, last, condition in _arguments(sent, declared):
-                    if kind not in VERBS or not start <= offset + first < offset + last <= end:
+                for pair, kind, word, first, last, condition in _arguments(sent, declared, chain=cim.get("meta",{}).get("profile")=="p3", schematic=cim.get("meta",{}).get("profile")=="p1"):
+                    if (kind not in VERBS and kind not in ("contains","precedes")) or not start <= offset + first < offset + last <= end:
                         continue
                     direct = all(_arg_matches(label, arg)
                                  for label, arg in zip((lhs, rhs), pair))
@@ -704,9 +817,69 @@ def admit_relations(cim, materials):
                 cim["uncertainty"][-1]["proposed_type"] = rel["proposed_type"]
         accepted.append(rel)
     cim["relations"] = accepted
+    if cim.get("meta",{}).get("profile")=="p3" and cim["meta"].get("producer")=="extract_rules":
+        _merge_declared_aliases(cim,records)
+        _resolve_polarities(cim)
+    if cim.get("meta",{}).get("profile") in ("p1","p3"):
+        _annotate_symbols(cim,records)
     for number in cim.get("numerics", []):
         if number.get("entity") in nodes and number["entity"] not in admitted:
             number["entity"] = None
+
+
+def _annotate_symbols(cim, records):
+    nodes = {e["label"]: e for e in cim["entities"]}
+    p3 = cim["meta"]["profile"]=="p3"
+    notes = cim.setdefault("uncertainty",[])
+    for sentence, anchor in records:
+        if p3:
+            move = re.fullmatch(rf"({WORD})(?: translocates to (?:the )?nucleus|\s*入核)[.。]?",sentence)
+            if move and move[1] in nodes:
+                node = nodes[move[1]]
+                state_id = node["id"]+"_nucleus"
+                if node.get("zone") in ("cytosol","cytoplasm") and not any(e["id"]==state_id for e in cim["entities"]):
+                    cim["entities"].append(dict(node,id=state_id,zone="nucleus",zone_source=anchor,
+                                                state_of=node["id"],source=anchor))
+                    # Only subsequent assertions in this exact block inherit the new state.
+                    for edge in cim["relations"]:
+                        source=edge.get("evidence") or {}
+                        if (edge["src"]==node["id"] and source.get("locator")==anchor["locator"]
+                            and source.get("char_start",-1)>=anchor["char_end"] and edge["dst"]!=node["id"]):
+                            edge["src"]=state_id
+                    cim["relations"].append(dict(id="move_"+node["id"],src=node["id"],dst=state_id,
+                        type="translocates",confidence="verified",evidence=anchor,quote=sentence,
+                        evidence_state="anchored",verb="translocates",polarity=None))
+                else:
+                    notes.append(dict(reason="unresolved_transition",item=node["id"],evidence=anchor))
+            dep = re.fullmatch(rf"(?:敲低|敲除)\s*({WORD})\s*(降低|升高)\s*({WORD})[。.]?",sentence)
+            if dep and dep[1] in nodes and dep[3] in nodes:
+                pair = (nodes[dep[1]]["id"],nodes[dep[3]]["id"])
+                cim.setdefault("observations",[]).append(dict(src=pair[0],dst=pair[1],change=dep[2],evidence=anchor))
+                for r in cim["relations"]:
+                    if (r["src"],r["dst"])!=pair:
+                        continue
+                    if (r["type"],dep[2]) in (("inhibits","降低"),("activates","升高")):
+                        notes.append(dict(reason="dependency_conflict",item=r["id"],
+                                          sources=[r["evidence"],anchor],src=dep[1],dst=dep[3]))
+                        r.update(confidence="inferred", direction="undetermined",polarity="?",
+                                 proposed_type=r["type"],type="unknown")
+        else:
+            for label,color in re.findall(rf"\b({WORD})\s+#([A-Fa-f0-9]{{6}})\b",sentence):
+                if label in nodes and re.search(r"colou?rs?|颜色",sentence,re.I):
+                    nodes[label].update(kind=label,encoding_color="#"+color,color_source=anchor)
+    for n in cim.get("numerics",[]):
+        text = (n.get("source") or {}).get("quote","")
+        m = re.fullmatch(rf"({WORD})\s+(?:outputs?|expression (?:was|is))\s+(\d+(?:\.\d+)?)[ -]?(fold|mL)(?: in condition ({WORD}))?[.]?",text)
+        if m and m[1] in nodes and (str(n.get("value")),n.get("unit"))==(m[2],m[3]):
+            n.update(entity=nodes[m[1]]["id"],condition=m[4])
+    if p3 and any(re.fullmatch("Use blue for low expression and red for high expression[.]?",s,re.I) for s,_ in records):
+        values=[n for n in cim["numerics"] if n.get("entity") and n["unit"]=="fold"]
+        if len(values)==2 and len({n["entity"] for n in values})==2 and float(values[0]["value"])!=float(values[1]["value"]):
+            for n,kind,color in zip(sorted(values,key=lambda n:float(n["value"])),("low expression","high expression"),("#2666AC","#CB322D")):
+                next(e for e in cim["entities"] if e["id"]==n["entity"]).update(kind=kind,encoding_color=color)
+    for r in cim["relations"]:
+        if not p3 and r.get("direction")=="undetermined" and re.search(r"correlat|相关",r.get("quote",""),re.I):
+            notes.append(dict(reason="undirected_association",item=r["id"],evidence=r["evidence"]))
 
 
 def _inferred_pairs(records, counts, materials):
@@ -755,7 +928,67 @@ def _inferred_pairs(records, counts, materials):
     return sorted(pairs.values(), key=lambda pair: pair[0], reverse=True)
 
 
+def optical_path(materials):
+    """Read explicit source → lens → screen clauses and named distances."""
+    records = list(_sentence_records(materials))
+    symbol = r"([A-Za-z][A-Za-z0-9_-]{0,10})"
+    lens = r"[凸凹]?透镜\s*" + symbol
+    separator = r"\s*(?:、|[,，]?\s*(?:再|然后)(?:经过|穿过|通过))\s*"
+    path = re.compile(r"光源\s*" + symbol + r"\s*(?:发出|射出)的光(?:线)?(?:先|依次)?(?:经过|穿过|通过)\s*"
+                      + lens + "(?:" + separator + lens + "){0,2}"
+                      + r"\s*后?\s*[,，]?\s*(?:再|然后|最后)?(?:抵达|到达|照到|投射到)"
+                      r"(?:光屏|屏幕)\s*" + symbol + r"[。.]?")
+    hits = [(re.findall(r"(?:光源|[凸凹]?透镜|光屏|屏幕)\s*" + symbol, text), ref)
+            for text,ref in records if path.fullmatch(text)]
+    if len(hits) != 1 or len(set(hits[0][0])) != len(hits[0][0]):
+        return None
+    labels, anchor = hits[0]
+    focal = {label: ("focal" if i == 0 else f"focal_{i}") for i,label in enumerate(labels[1:-1])}
+    model = empty()
+    model["meta"] = {"producer": "optical_path", "profile": "p1"}
+    ids = {key:_eid(i) for i,key in enumerate(labels,1)}
+    lens_forms = {label: {"凸":"Convex", "凹":"Concave", "":"Lens"}[form]
+                  for form,label in re.findall(r"([凸凹]?)透镜\s*" + symbol, anchor["quote"])}
+    for label, kind in zip(labels, ["source"] + ["lens"] * len(focal) + ["screen"]):
+        model["entities"].append(dict(id=ids[label], label=label, kind=kind, source=anchor,
+                                      evidence_state="anchored", zone="main",
+                                      **({"lens_form": lens_forms[label]} if label in lens_forms else {})))
+    pairs = list(zip(labels, labels[1:]))
+    for i,(a,b) in enumerate(pairs,1):
+        model["relations"].append(_mk_rel(i, ids, a, b, "flows_to", anchor))
+    component = r"(?:光源|[凸凹]?透镜|光屏|屏幕)\s*" + symbol + r"\s*"
+    measure = r"\s*([+]?\d+(?:\.\d+)?)\s*(mm|cm|m|毫米|厘米|米)[。.]?"
+    lengths = {}
+    for text,ref in records:
+        if m := re.fullmatch(r"[凸凹]?透镜\s*" + symbol + r"\s*(?:的)?焦距(?:为|是|=)" + measure.replace("[+]", "[+−-]"), text):
+            if m[1] not in focal:
+                continue
+            key = focal[m[1]]
+        elif m := re.fullmatch(component + r"(?:与|和|到)\s*" + component +
+                               r"(?:相距|的距离为|间距为|距离为)" + measure, text):
+            key = next((str(i) for i,p in enumerate(pairs) if set(p) == {m[1],m[2]}), None)
+            if key is None:
+                continue
+        else:
+            continue
+        value, unit = m.groups()[-2:]
+        if key in lengths and lengths[key][:2] != (value,unit):
+            model.setdefault("uncertainty", []).append({"reason":"conflicting_lengths", "item": key,
+                                                       "sources":[lengths[key][2],ref]})
+        lengths[key] = (value,unit,ref)
+    for key,(value,unit,ref) in lengths.items():
+        if any(u["item"] == key for u in model.get("uncertainty", [])):
+            continue
+        endpoints = [] if key.startswith("focal") else list(pairs[int(key)])
+        owner = next(k for k,v in focal.items() if v == key or k in endpoints)
+        model["numerics"].append(dict(id=_nid(len(model["numerics"])+1), value=value, unit=unit,
+            source=ref, entity=ids[owner], role=key, endpoints=[ids[k] for k in endpoints]))
+    return model
+
+
 def extract_rules(materials: dict, profile: dict) -> dict:
+    if profile.get("id") == "p1" and (optical := optical_path(materials)):
+        return optical
     rules = profile.get("cim", {})
     kind_rules = [(str(k), str(v)) for k, v in rules.get("kind_rules", [])]
     zone_rules = [(str(k), str(v)) for k, v in rules.get("zone_rules", [])]
@@ -774,6 +1007,8 @@ def extract_rules(materials: dict, profile: dict) -> dict:
         zone = _zone_of(sent, zone_rules, "")
         for token in NAME.finditer(sent):
             label = token.group()
+            if profile.get("id")=="p1" and re.search(r"\d\s*$",sent[:token.start()]) and UNIT_RE.fullmatch("1 "+label):
+                continue
             if modifier := re.fullmatch(r"(.+)-(?:induced|mediated)", label, re.I):
                 label = modifier[1]
             if label in declared or _named(label):
@@ -793,8 +1028,13 @@ def extract_rules(materials: dict, profile: dict) -> dict:
                 cim.setdefault("uncertainty", []).append({
                     "reason": "qualified_claim", "qualifier": qualifier[0], "quote": sent,
                     "locator": anchor["locator"], "evidence": anchor})
-        for (lhs, rhs), kind, verb, _, _, condition in _arguments(sent, declared):
-            candidates.append((lhs, rhs, kind, verb, anchor, condition))
+        is_p3 = profile.get("id")=="p3"
+        for (lhs, rhs), kind, verb, first, last, condition in _arguments(sent, declared, chain=is_p3, schematic=profile.get("id")=="p1"):
+            claim = anchor
+            if is_p3 and verb in ("激活","抑制") and not condition and re.search(r"[，,;]",sent):
+                claim = dict(anchor, quote=sent[first:last], char_start=anchor["char_start"]+first,
+                             char_end=anchor["char_start"]+last)
+            candidates.append((lhs, rhs, kind, verb, claim, condition))
 
     labels = {term for a, b, *_ in candidates for term in (a, b)}
     # E-number symbols can be entity names or document labels. Admit them
@@ -809,7 +1049,7 @@ def extract_rules(materials: dict, profile: dict) -> dict:
     for a, b, kind, verb, anchor, condition in candidates:
         if kind == "targets" and facts.get((a, b, "degrades", condition)) == (anchor, verb):
             continue
-        if kind is None or not all((k in declared or _named(k)) and counts[k] >= 2 for k in (a, b)):
+        if kind is None or not all((k in declared or _named(k)) and counts[k] >= (1 if kind in ("contains","precedes") else 2) for k in (a, b)):
             _reject(cim, a, b, anchor, verb=verb)
             continue
         anchors.setdefault(a, anchor)
@@ -872,6 +1112,9 @@ def extract_rules(materials: dict, profile: dict) -> dict:
                 rel["direction"] = "undetermined"
                 _flag_inferred(cim, rel, a, b)
             cim["relations"].append(rel)
+        elif profile.get("id")=="p3":
+            cim.setdefault("uncertainty", []).append(dict(reason="node_budget_exceeded",
+                src=a,dst=b,type=kind,condition=condition,evidence=anchor,limit=limit))
     for sent, anchor in undetermined:
         entry = {"id": "U%d" % (len(cim["unknown"]) + 1), "text": sent,
                  "reason": "material states this link is undetermined", "evidence": anchor}
@@ -1022,6 +1265,12 @@ def _norm_unit(unit: str) -> str:
 # --------------------------------------------------------------- validation
 def validate(cim: dict, materials: dict, profile: dict) -> dict:
     issues, warnings = [], []
+    if profile.get("id") in ("p1","p3"):
+        issues.extend(u for u in cim.get("uncertainty",[]) if u.get("reason") in ("dependency_conflict","undirected_association","unresolved_transition"))
+    if profile.get("id")=="p3":
+        issues.extend(u for u in cim.get("uncertainty",[]) if u.get("reason") in ("ambiguous_alias","conflicting_polarity","node_budget_exceeded"))
+    if cim.get("meta", {}).get("producer") == "optical_path":
+        issues.extend(cim.get("uncertainty", []))
     grammar = profile.get("layout", {}).get("grammar")
     if grammar in ("sequence", "three_act"):
         from . import sequence
@@ -1072,6 +1321,8 @@ def entity_table(cim: dict) -> list[dict]:
         rows.append({"实体": e.get("label"), "类型": e.get("kind"),
                      "区室": e.get("zone"), "来源": src.get("locator"),
                      "原文": src.get("quote"), "证据状态": e.get("evidence_state")})
+        if e.get("alias_sources"):
+            rows[-1].update({"别名":e["aliases"],"别名依据":e["alias_sources"]})
         if e.get("zone_source"):
             rows[-1]["区室来源"] = e["zone_source"].get("locator")
             rows[-1]["区室原文"] = e["zone_source"].get("quote")

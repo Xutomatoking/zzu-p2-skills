@@ -1,0 +1,559 @@
+"""Apply explicit field edits to a supplied SVG and verify untouched content."""
+import argparse
+import hashlib
+import io
+import re
+import json
+import tempfile
+import shutil
+import subprocess
+import sys
+import uuid
+from types import SimpleNamespace
+from pathlib import Path
+
+from lxml import etree
+from revision_exports import export
+
+# Standalone package or source-tree development copy.
+for parent in Path(__file__).resolve().parents:
+    if (parent / "kernel" / "contract.py").is_file():
+        sys.path.insert(0, str(parent))
+        break
+
+
+def canonical(tree):
+    return etree.tostring(tree, method="c14n", with_comments=True)
+
+
+def element(tree, edit):
+    selectors = [key for key in ("id", "data-el", "text", "match") if key in edit]
+    if len(selectors) != 1:
+        raise ValueError("use one unique selector: id, data-el, text or match")
+    key, = selectors
+    if key == "text":
+        matches = tree.xpath("//*[local-name()='text' or local-name()='tspan'][not(*) and text()=$s]",
+                             s=edit[key])
+    elif key == "match":
+        criteria = edit[key]
+        if not isinstance(criteria, dict) or not criteria.get("tag"):
+            raise ValueError("match requires an SVG tag and its identifying attributes")
+        matches = [node for node in tree.iter() if isinstance(node.tag, str)
+                   and etree.QName(node).localname == criteria["tag"]
+                   and all(node.get(k) == v for k,v in criteria.items() if k != "tag")]
+    else:
+        matches = tree.xpath(f"//*[@{key}=$s]", s=edit[key])
+    if len(matches) != 1:
+        raise ValueError(f"selector {key}={edit[key]!r} matched {len(matches)} elements")
+    return matches[0]
+
+
+def assign(node, field, value):
+    if field == "#text":
+        if len(node) or etree.QName(node).localname not in {"text", "tspan", "title", "desc"}:
+            raise ValueError("text edit needs a single text node; select its tspan if appropriate")
+        node.text = value
+    elif value is None:
+        node.attrib.pop(field, None)
+    else:
+        node.set(field, value)
+
+
+def validate_svg(tree):
+    if tree.getroot().tag != "{http://www.w3.org/2000/svg}svg" or tree.docinfo.doctype:
+        raise ValueError("A standalone SVG without a DTD is required")
+    for node in tree.iter():
+        if not isinstance(node.tag, str):
+            continue
+        tag = etree.QName(node).localname.lower()
+        if tag in {"script", "foreignobject", "iframe", "animate", "set", "animatetransform"}:
+            raise ValueError("The editor requires a static SVG")
+        for key, value in node.attrib.items():
+            name = etree.QName(key).localname.lower()
+            if name.startswith("on") or (name in {"href", "base"} and not value.startswith("#")):
+                raise ValueError("External resources and active content are unsupported")
+        style = " ".join(node.attrib.values()) + (" " + (node.text or "") if tag == "style" else "")
+        if "@import" in style.lower() or any(not url.strip(" '\"").startswith("#")
+                for url in re.findall(r"url\s*\((.*?)\)", style, re.I)):
+            raise ValueError("External CSS resources are unsupported")
+
+
+def check_marker_targets(tree):
+    """An unresolved or mistyped marker reference silently removes an arrowhead."""
+    ids = {}
+    for node in tree.xpath("//*[@id]"):
+        ids.setdefault(node.get("id"), []).append(node)
+    marker = re.compile(r"(?:^|[;{])\s*marker(?:-start|-mid|-end)?\s*:\s*([^;}]+)", re.I)
+    for node in tree.iter():
+        if not isinstance(node.tag, str):
+            continue
+        values = [node.get(key, "") for key in ("marker", "marker-start", "marker-mid", "marker-end")]
+        values.extend(marker.findall(node.get("style", "")))
+        if etree.QName(node).localname == "style":
+            values.extend(marker.findall(node.text or ""))
+        for value in values:
+            for target in re.findall(r"""url\(\s*['"]?#([^\s)'"]+)['"]?\s*\)""", value, re.I):
+                matches = ids.get(target, [])
+                if len(matches) != 1 or matches[0].tag != "{http://www.w3.org/2000/svg}marker":
+                    raise ValueError(f"Arrowhead reference #{target} requires one SVG marker")
+
+
+def verify_evidence(reference, material_dir):
+    rel = Path(reference["file"])
+    path = (material_dir / rel).resolve()
+    if rel.is_absolute() or not path.is_relative_to(material_dir.resolve()):
+        raise ValueError("Reference a material file inside the plan directory")
+    raw = path.read_bytes()
+    lines = raw.decode("utf-8-sig").splitlines()
+    line = reference["line"]
+    quote = reference["quote"]
+    if not isinstance(line, int) or not 1 <= line <= len(lines) or not isinstance(quote, str) or not quote.strip():
+        raise ValueError("Evidence requires a valid 1-based line number and a nonempty quote")
+    start = lines[line - 1].find(quote)
+    if start < 0:
+        raise ValueError(f"Quote differs from {rel}:{line}")
+    return dict(reference, sha256=hashlib.sha256(raw).hexdigest(), char_start=start,
+                char_end=start+len(quote), checked=True)
+
+
+def verify_replacement(edit, ref):
+    """Check the new wording separately from the existence of its source line."""
+    text = edit["after"]
+    if edit["field"] != "#text":
+        if edit["field"]=="d":
+            # An exact reversal preserves the two original endpoints and line length.
+            pattern=r"M\s*(-?[\d.]+)\s+(-?[\d.]+)\s*H\s*(-?[\d.]+)"
+            a,b=(re.fullmatch(pattern,v or "") for v in (edit["before"],text))
+            if (a and b and a.groups()==b.groups()[::-1] and
+                    ref.get("certainty")!="uncertain" and
+                    re.search(r"\bfrom\b.+\bto\b|从.+到",ref["quote"],re.I)):
+                return "reversed_line_requires_review"
+            raise ValueError("Path geometry and direction require a source-bound rebuild")
+        if edit["field"] not in {"fill","stroke","marker-start","marker-end","stroke-dasharray","id"}:
+            raise ValueError("Direct geometry edits are unsupported. Rebuild from source data and scale or the connection model.")
+        if edit["field"] in ("marker-start", "marker-end") and text:
+            if ref.get("certainty") == "uncertain":
+                raise ValueError("An uncertain relation cannot acquire a directional marker")
+            if (("inhibition" in text and re.search(r"\bactivates?\b|激活", ref["quote"], re.I))
+                    or ("activation" in text and re.search(r"\binhibits?\b|抑制", ref["quote"], re.I))):
+                raise ValueError("Arrow polarity contradicts the cited relation")
+        return "field_and_quote"
+    if text == "?" and ref.get("certainty") == "uncertain":
+        return "uncertainty_symbol"
+    if not text or not text.strip():
+        raise ValueError("Clearing an existing label needs manual review")
+    # Allow typographic spaces but never a substring of another number, a
+    # changed sign, a rounded decimal, or a truncated unit.
+    pattern = r"\s+".join(map(re.escape, text.strip().split()))
+    if re.search(r"\d", text):
+        pattern = re.sub(r"(?<=\d)\\s\+", lambda m: r"\s*", pattern)
+    if not re.search(r"(?<![A-Za-z0-9.+−-])" + pattern +
+                     r"(?![A-Za-z0-9%²³/]|[.,]\d)", ref["quote"]):
+        raise ValueError(f"Replacement {text!r} is not supported by {ref['file']}:{ref['line']}")
+    if re.fullmatch(r"[+−-]?(?:\d+(?:\.\d*)?|\.\d+)", text.strip()) and re.search(
+            r"\d\s*(?:°|%|[a-zA-Z])", edit.get("before") or ""):
+        raise ValueError("The old reading carries a unit. Preserve the unit in the replacement")
+    return "replacement_in_quote"
+
+
+def dump(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def publish(stage, out):
+    """Install the manifest last. Remove obsolete products of a prior revision."""
+    manifest = out / "result.json"
+    previous = json.loads(manifest.read_text(encoding="utf-8-sig")) if manifest.is_file() else {}
+    if previous.get("workflow") == "svg_revision":
+        for name in ("figure.svg", "figure.pdf", "figure.png", "figure.tiff", "notes.md",
+                     "edit_log.json", "provenance.json"):
+            if not (stage / name).is_file():
+                (out / name).unlink(missing_ok=True)
+    for file in sorted(stage.iterdir(), key=lambda path: path.name == "result.json"):
+        target = out / ("." + uuid.uuid4().hex + ".tmp")
+        try:
+            shutil.copyfile(file, target)
+            target.replace(out / file.name)
+        finally:
+            target.unlink(missing_ok=True)
+
+
+def add_contract(result, case):
+    from kernel.contract import plan as route_fields
+    rows = route_fields(case.get("output_contract", []))
+    mapped = {"figure": "artifacts", "export": "export_checks", "sources": "sources",
+              "uncertainty": "uncertainty", "citations": "sources", "entities": "change_log"}
+    answered = 0
+    for row in rows:
+        field = row["field"]
+        key = mapped.get(row["handler"], field if field in result else None)
+        if key:
+            result[field] = result[key]
+            answered += 1
+        else:
+            result[field] = {"status": "unresolved", "field": field}
+            result["uncertainty"].append({"reason": "contract_unresolved", "field": field})
+    result["_contract_report"] = {"fields": len(rows), "covered": answered,
+                                  "fallback": len(rows) - answered, "mapped": rows}
+    if answered < len(rows) and result["status"] == "success":
+        result.update(status="partial", reason_code="semantic_incomplete",
+                      reason="部分契约字段需要补充材料或人工判读。")
+
+
+def layer_geometry(tree, target, locked):
+    """Work in root user space, writing only the local x of the revised text."""
+    import math
+    import pymupdf
+
+    def numbers(raw):
+        parts = re.split(r"[\s,]+", raw.strip())
+        if any(not re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", p) for p in parts):
+            raise ValueError("non_numeric_coordinates")
+        result = list(map(float, parts))
+        if not all(math.isfinite(x) for x in result):
+            raise ValueError("non_finite_coordinates")
+        return result
+
+    def world(n):
+        ax = ay = 1.
+        bx = by = 0.
+        for a in [*reversed(list(n.iterancestors())), n]:
+            raw = a.get("transform", "").strip()
+            while raw:
+                op = re.match(r"(translate|scale|matrix)\s*\(([^()]*)\)", raw)
+                if not op:
+                    raise ValueError("unsupported_transform")
+                args = numbers(op[2])
+                sx = sy = 1.
+                tx = ty = 0.
+                if op[1] == "translate" and len(args) in (1, 2):
+                    tx, ty = (args+[0.])[:2]
+                elif op[1] == "scale" and len(args) in (1, 2):
+                    sx, sy = args[0], args[-1]
+                elif op[1] == "matrix" and len(args) == 6 and args[1:3] == [0., 0.]:
+                    sx, _, _, sy, tx, ty = args
+                else:
+                    raise ValueError("unsupported_transform")
+                bx, by = bx+ax*tx, by+ay*ty
+                ax, ay = ax*sx, ay*sy
+                if not (1e-6 <= min(ax, ay) and max(ax, ay) <= 1e6 and
+                        max(abs(bx), abs(by)) <= 1e9):
+                    raise ValueError("unsupported_scale")
+                raw = raw[op.end():].lstrip(" ,\t\r\n")
+        return ax, ay, bx, by
+
+    def inherited(n, k, default=""):
+        return next((a.get(k) for a in [n,*n.iterancestors()] if k in a.attrib), default)
+
+    if tree.xpath("//*[@style or @dx or @dy or @textLength or @letter-spacing or @font-weight or "
+                  "@clip-path or @mask or @filter or @transform-origin or @display or @visibility "
+                  "or local-name()='style' or (local-name()='svg' and parent::*)]"):
+        raise ValueError("complex_presentation")
+    panels, obstacles = [], []
+    label = None
+    for n in tree.iter():
+        if not isinstance(n.tag, str):
+            continue
+        tag = etree.QName(n).localname
+        if tag in {"svg","g","title","desc","metadata"}:
+            continue
+        if tag == "defs" or any(etree.QName(a).localname == "defs" for a in n.iterancestors()):
+            continue
+        sx,sy,tx,ty = world(n)
+        def val(k):
+            v, = numbers(n.get(k, "0"))
+            return v
+        x,y = tx+sx*val("x"), ty+sy*val("y")
+        pad = max(sx,sy)*float(inherited(n,"stroke-width","1"))*.5+1
+        if tag == "rect":
+            panels.append((n,x,y,x+sx*val("width"),y+sy*val("height"),pad))
+            continue
+        if tag == "text":
+            if (len(n) or not (n.text or "").isascii() or
+                inherited(n,"font-family") not in ("Arial","Helvetica") or
+                inherited(n,"text-anchor","start") != "start"):
+                raise ValueError("unsupported_text_metrics")
+            size = float(inherited(n,"font-size"))
+            if not 0 < size <= 10000:
+                raise ValueError("unsupported_font_size")
+            width = pymupdf.get_text_length(n.text,fontsize=size)*sx*1.06
+            box = x,y-1.2*size*sy,x+width,y+.4*size*sy
+            if n == target:
+                label = box,width,size*sx,sx,tx
+                continue
+        elif tag == "circle":
+            cx,cy,r = tx+sx*val("cx"),ty+sy*val("cy"),val("r")
+            box = cx-sx*r,cy-sy*r,cx+sx*r,cy+sy*r
+        elif (tag == "path" and not any(inherited(n,k) for k in ("marker","marker-start","marker-mid","marker-end"))
+              and re.fullmatch(r"(?:\s*M[\d.]+\s+[\d.]+(?:\s*[HV][\d.]+)+)+\s*",n.get("d",""))):
+            xs = list(map(float,re.findall(r"[MH]([\d.]+)", n.get("d"))))
+            ys = list(map(float,re.findall(r"(?:M[\d.]+\s+|V)([\d.]+)",n.get("d"))))
+            box = tx+sx*min(xs),ty+sy*min(ys),tx+sx*max(xs),ty+sy*max(ys)
+        elif tag == "line" and not any(inherited(n,k) for k in ("marker","marker-start","marker-end")):
+            u,v = sorted((val("x1"),val("x2")))
+            p,q = sorted((val("y1"),val("y2")))
+            box = tx+sx*u,ty+sy*p,tx+sx*v,ty+sy*q
+        else:
+            raise ValueError("unsupported_obstacle")
+        obstacles.append((*box,pad))
+    if label is None:
+        raise ValueError("no_rendered_text")
+    (x,y,end,bottom),width,em,sx,tx = label
+    candidates = [r for r in panels if r[1]<=x<=r[3] and r[2]<=y and bottom<=r[4]]
+    if len(candidates)!=1:
+        raise ValueError("no_unique_panel")
+    panel,left,top,right,base,pad = candidates[0]
+    if panel.getparent() not in target.iterancestors():
+        raise ValueError("unrelated_panel")
+    for n,a,b,c,d,p in panels:
+        if n!=panel:
+            obstacles.append((a,b,c,d,p))
+    margin = max(pad,.3*em)
+    start = min(x,right-margin-width)
+    if start < left+margin or y < top+pad or bottom > base-pad:
+        raise ValueError("label_does_not_fit")
+    if start != x and locked:
+        raise ValueError("position_locked")
+    if any(a-p < start+width and c+p > start and b-p < bottom and d+p > y
+           for a,b,c,d,p in obstacles):
+        raise ValueError("label_collision")
+    return (f"{(start-tx)/sx:.9f}" if start != x else None,
+            dict(panel_id=panel.get("id"), panel=[left,top,right,base],
+                 label_box=[start,y,start+width,bottom], local_x_scale=sx, local_x_offset=tx))
+
+
+
+def fit_label(tree, node):
+    """Only move an isolated, left-aligned label within its original rectangular panel."""
+    if (etree.QName(node).localname != "text" or not node.text.isascii() or
+            node.get("font-family") not in ("Arial", "Helvetica") or
+            tree.xpath("//*[@transform or @style or @text-anchor or @dx or @dy or @textLength or "
+                       "@letter-spacing or @font-weight or @clip-path or local-name()='style']")):
+        return None
+    graphics = [n for n in tree.iter() if isinstance(n.tag, str)
+                and etree.QName(n).localname not in {"svg","g","title","desc"} and n != node]
+    others = [n for n in graphics if etree.QName(n).localname == "text"]
+    panels = [n for n in graphics if n not in others]
+    import pymupdf
+    try:
+        x,y,size = (float(node.get(k)) for k in ("x","y","font-size"))
+        rects = [n for n in panels if etree.QName(n).localname=="rect"]
+        candidates = [n for n in rects if float(n.get("x",0))<=x<=float(n.get("x",0))+float(n.get("width"))
+                      and float(n.get("y",0))<=y<=float(n.get("y",0))+float(n.get("height"))]
+        if len(candidates)!=1:
+            return None
+        rect = candidates[0]
+        container = rect.getparent()
+        if container not in node.iterancestors():
+            return None
+        for other in others:
+            baseline, font = float(other.get("y")), float(other.get("font-size"))
+            if (len(other) or abs(baseline-y)<1.6*max(size,font)) and (
+                    container in other.iterancestors() or container==tree.getroot()):
+                return None
+        for n in panels:
+            if n in rects:
+                continue
+            tag = etree.QName(n).localname
+            if tag=="circle":
+                low,high = float(n.get("cy"))-float(n.get("r")),float(n.get("cy"))+float(n.get("r"))
+            elif tag=="path" and re.fullmatch(r"(?:\s*M[\d.]+\s+[\d.]+(?:\s*[HV][\d.]+)+)+",n.get("d","")):
+                ys = [float(v) for v in re.findall(r"(?:M[\d.]+\s+|V)([\d.]+)",n.get("d"))]
+                low,high = min(ys),max(ys)
+            else:
+                return None
+            pad = float(n.get("stroke-width",1))+2
+            if high+pad>=y-size*1.2 and low-pad<=y+size*.4:
+                return None
+        left,top,w,h = (float(rect.get(k,0)) for k in ("x","y","width","height"))
+        for other in rects:
+            if other==rect:
+                continue
+            a,b,c,d = (float(other.get(k,0)) for k in ("x","y","width","height"))
+            if a<left+w and a+c>left and b<top+h and b+d>top:
+                return None
+    except (ValueError,TypeError):
+        return None
+    width = pymupdf.get_text_length(node.text,fontsize=size) * 1.04
+    right = left+w-size*0.3
+    if (x+width > right and left+size*0.3 <= right-width < x <= left+w
+            and top+1.2*size <= y <= top+h-0.4*size):
+        return f"{right-width:.3f}"
+    return None
+
+
+def revise(args, case):
+    if args.source.resolve().parent == args.out.resolve() or args.plan.resolve().parent == args.out.resolve():
+        raise ValueError("Keep the revision output separate from original input files")
+    original = args.source.read_bytes()
+    tree = etree.parse(io.BytesIO(original), etree.XMLParser(resolve_entities=False, no_network=True))
+    validate_svg(tree)
+    plan = json.loads(args.plan.read_text(encoding="utf-8-sig"))
+    if not plan.get("edits") or not plan.get("evidence"):
+        raise ValueError("Supply the edits and their source evidence")
+    before = canonical(tree)
+    changes = []
+    mapped = []
+    touched = set()
+    evidence = {key: verify_evidence(ref, args.plan.parent) for key, ref in plan["evidence"].items()}
+    # All selectors identify the supplied original. Resolve them before edits
+    # so swapping two labels or renaming an ID does not retarget a later edit.
+    selected = [(edit, element(tree, edit)) for edit in plan["edits"]]
+    for edit, node in selected:
+        field = edit["field"]
+        old, new = edit["before"], edit["after"]
+        if (node, field) in touched or edit.get("evidence") not in evidence:
+            raise ValueError("Each field needs one edit and a valid evidence key")
+        if not all(v is None or isinstance(v, str) for v in (old, new)):
+            raise ValueError("Before and after must be strings or null")
+        if (node.text if field == "#text" else node.get(field)) != old or old == new:
+            raise ValueError(f"Stale or ineffective edit: {edit}")
+        check = verify_replacement(edit, evidence[edit["evidence"]])
+        assign(node, field, new)
+        touched.add((node, field))
+        changes.append((node, field, old))
+        mapped.append(dict(edit, element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
+                           verification=check))
+    geometry, pending = [], []
+    for edit,node in selected:
+        if edit["field"] != "#text" or etree.QName(node).localname not in {"text","tspan"}:
+            continue
+        locked = (node,"x") in touched or plan.get("lock_positions", False) or node.get("x") is None
+        position = None
+        if tree.xpath("//*[@transform]"):
+            try:
+                position, box = layer_geometry(tree,node,locked)
+                geometry.append(dict(element_xpath=tree.getpath(node), **box))
+            except (ValueError,TypeError,OverflowError) as exc:
+                pending.append(dict(reason="layer_geometry_unverified", detail=str(exc),
+                                    element_xpath=tree.getpath(node)))
+        elif not locked:
+            position = fit_label(tree,node)
+        if position is not None:
+            old = node.get("x")
+            changes.append((node, "x", old))
+            assign(node, "x", position)
+            mapped.append(dict(edit, field="x", before=old, after=position,
+                               element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
+                               verification="automatic_label_fit"))
+    validate_svg(tree)
+    check_marker_targets(tree)
+    amended = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
+    for node, field, old in reversed(changes):
+        assign(node, field, old)
+    if canonical(tree) != before:
+        raise ValueError("Undeclared change to original")
+    args.out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.out) as tmp:
+        stage = Path(tmp)
+        (stage / "figure.svg").write_bytes(amended)
+        exports = []
+        try:
+            checks = export(stage / "figure.svg", args.dpi)
+            if "pdf_text_chars" in checks:
+                import pymupdf
+                with pymupdf.open(stage / "figure.pdf") as pdf:
+                    rendered = "".join(pdf[0].get_text().split())
+                checks["missing_replacements"] = [e["after"] for e in mapped if e["field"] == "#text"
+                                                  and "".join(e["after"].split()) not in rendered]
+            exports = ["figure.pdf", "figure.png", "figure.tiff"]
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            checks = {"error": str(exc), "renderer_failed": True}
+            for suffix in (".pdf", ".png", ".tiff"):
+                (stage / ("figure" + suffix)).unlink(missing_ok=True)
+        audit = dict(source=args.source.name, source_sha256=hashlib.sha256(original).hexdigest(),
+                     output_sha256=hashlib.sha256(amended).hexdigest(), unchanged_after_reversal=True,
+                     edits=mapped)
+        dump(stage / "edit_log.json", audit)
+        dump(stage / "provenance.json", {"edits": mapped, "evidence": evidence})
+        unknown = [dict(id=key, **source) for key, source in evidence.items()
+                   if source.get("certainty") == "uncertain"]
+        result = {"status": "success" if exports else "partial", "workflow": "svg_revision", "case_id": case.get("case_id") or plan.get("case_id") or args.source.stem,
+                  "artifacts": {"editable": "figure.svg", "exports": exports},
+                  "sources": [dict(id=key, **source) for key, source in evidence.items()],
+                  "uncertainty": unknown, "change_log": mapped, "export_checks": checks,
+                  "qa": {"verified_edits": len(mapped), "unchanged_after_reversal": True}}
+        result["reason_code"] = None if exports else "constraint_conflict"
+        result["reason"] = "已按原稿字段完成修订并导出。" if exports else "已生成修订 SVG，矢量导出失败。"
+        if not exports:
+            result["uncertainty"].append({"reason": "export_unavailable", "detail": checks["error"]})
+        elif checks.get("missing_replacements"):
+            result.update(status="partial", reason_code="constraint_conflict",
+                          reason="PDF 中未能读回完整新标签，请检查画布裁切、字体或文字轮廓化。")
+            result["uncertainty"].append({"reason": "label_readback_failed",
+                                          "labels": checks["missing_replacements"]})
+        if any(row["verification"]=="reversed_line_requires_review" for row in mapped):
+            result.update(status="partial",reason_code="constraint_conflict",
+                          reason="仅验证了线段端点互换，需人工核对方向与设备对应关系。")
+            result["uncertainty"].append({"reason":"endpoint_identity_unverified"})
+            result["qa"]["verified_edits"]=sum(r["verification"]!="reversed_line_requires_review" for r in mapped)
+        if geometry or pending:
+            result["qa"]["layer_geometry"] = geometry
+        if pending:
+            result["uncertainty"].extend(pending)
+            if result["status"] == "success":
+                result.update(status="partial", reason_code="constraint_conflict",
+                              reason="请核查图层坐标、文字边界和相邻图元。")
+        add_contract(result, case)
+        dump(stage / "result.json", result)
+        notes = [f"# 修订记录 · {args.source.name}", ""]
+        for edit in mapped:
+            key = next(k for k in ("id", "data-el", "text", "match") if k in edit)
+            ref = edit["source"]
+            notes.append(f"- {key}={edit[key]} · {edit['field']} · {edit['before']} → {edit['after']}"
+                         f"（{ref['file']} 第 {ref['line']} 行）")
+        (stage / "notes.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
+        publish(stage, args.out)
+        return result
+
+
+def run_case(case, input_dir, out_dir, stage="auto"):
+    base = Path(input_dir).resolve()
+    out = Path(out_dir)
+    if out.resolve() == base:
+        raise ValueError("Revision requires separate input and output directories")
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        request = case["svg_revision"]
+        paths = [(base / request[key]).resolve() for key in ("source", "plan")]
+        if not all(path.is_relative_to(base) and path.is_file() for path in paths):
+            raise ValueError("Both SVG and edit plan must exist under the input directory")
+        dpi = (case.get("constraints") or {}).get("min_dpi", (case.get("constraints") or {}).get("dpi", 600))
+        if stage != "prepare":
+            return revise(SimpleNamespace(source=paths[0], plan=paths[1], out=out, dpi=int(dpi)), case)
+        status, code, reason = "prepared", None, "已定位原稿与修订计划，正式构建时核对引文与旧值。"
+    except (ValueError, KeyError, TypeError, OSError, etree.Error) as exc:
+        status, code, reason = "failed", "parse_error:svg", str(exc)
+    result = {"case_id": case.get("case_id") or "unknown", "workflow": "svg_revision",
+              "status": status, "reason_code": code, "reason": reason,
+              "artifacts": {"editable": None, "exports": []}, "qa": {}, "sources": [],
+              "uncertainty": [{"reason": reason}] if code else [], "change_log": [], "export_checks": {}}
+    add_contract(result, case)
+    if stage == "prepare":
+        dump(out / "prepare.json", result)
+    else:
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            directory = Path(tmp)
+            dump(directory / "result.json", result)
+            publish(directory, out)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("plan", type=Path, help="UTF-8 JSON with per-field edits and evidence")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--dpi", type=int, default=600)
+    args = parser.parse_args()
+    case_file = args.plan.parent / "case.json"
+    case = json.loads(case_file.read_text(encoding="utf-8-sig")) if case_file.exists() else {}
+    revise(args, case)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, etree.Error) as exc:
+        raise SystemExit(f"SVG revision failed: {exc}")
+
+

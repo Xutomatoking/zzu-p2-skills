@@ -45,3 +45,17 @@ python src/reproduce.py --input examples/revision --out output-revision --work w
 ```
 
 provenance.json 给出逐字段证据，edit_log.json 保存正反向验证与源图摘要。已有图的矢量导出调用本机 librsvg、CairoSVG 或 Chromium，渲染器不可用时保留修订 SVG 并标记 partial。
+
+## 分支与反馈复核
+
+检查 result.json 的 qa.panels 中各面板 geometry.overlaps。edge_through_node 表示连线穿过节点，crowded_ports 表示两个端点不足 7 pt，overlapping_routes 表示相邻线段几乎重叠。发生以上问题时调整画布或按证据拆分分支，保留原始节点编号与来源。普通直角交叉另计入 edge_crossings，交点本身不表示连接。检查 PDF 中各个箭头、横杠、区室和未定符号是否与原材料一致。
+
+### 修订核验范围
+
+新标签须逐字见于对应引文，未定问号使用 certainty 为 uncertain 的引文。核对数字的正负号、精度、单位和对应对象。verification 为 field_and_quote 的标记或颜色修改只核验字段和引文，方向及语义仍需看图确认。PDF 无法读回新文字时检查裁切和转曲。渲染优先使用 librsvg 或 CairoSVG，简单静态图可由 PyMuPDF 处理，包括绝对 M、L、H、V 直段的常用末端标记和单直线虚线。复杂 SVG 另需 Chromium 等完整渲染器。导出失败时保留 SVG 并标注 partial。
+
+密集图优先为两侧预留绕行空间。如出现冲突，脚本按不同顺序试排，在节点位置固定的前提下逐边重新选端口。依次比较重叠数、交叉数和线长及折点代价。普通交叉仍可能存在，尤其是两组全连接的并行分支。逐条核对箭头和横杠的终点。
+
+脚本检查相邻走线的端点与拐点。ambiguous_bends 表示不同连线的转弯位置过近，可能把不同来源、终点误读为直连。检查原文明确称为未定的关系时，虚线问号对应 Undetermined relationship，不能推断为已验证方向。
+
+直接修改 SVG 几何属性不予通过。数值或连接发生改变时，从原数据表和坐标尺度或连接模型重新生成，并核对关联标签。
