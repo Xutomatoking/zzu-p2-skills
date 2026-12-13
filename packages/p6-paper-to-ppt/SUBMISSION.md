@@ -38,9 +38,7 @@ cat /app/output/selfcheck.md
 
 - `selfcheck.json` 五块：契约覆盖、页级证据、结构（页数/时长/主张）、导出（PPTX 重开/PDF 尺寸）、
   备注（与正文 Jaccard < 0.5）。本次样例 5/5 PASS。
-- 已知边界：预览 PNG 由同几何矢量页渲染，**不是 PowerPoint 导出**（环境有 LibreOffice 时才切换，
-  且会在 `result.json` 注明渲染器）；换机字体替换风险由「只用系统 sans + 真文本框」降低但不消除；
-  模板若只给母版不给版式，则继承尺寸与主题色、正文用自建文本框，并在 `uncertainty` 写明。
+- 模板保留母版和画布，正文使用独立可编辑文本框。PDF 与 PNG 按同一版面生成，不能模拟母版背景及跨设备字体替换。
+- 对独立原图使用 `constraints.figure_map`。示例生成器为 `examples/make_charts.py`，完整步骤见 `examples/README.md`。逐图回读结果见 `figure_audit.json`。
 
-**示例声明**：`examples/` 的材料与 `deck.json` 是本作品自建的**同构示例**，用于演示接口与完整流程，
-不是官方固定案例，也不是正式答案。
+示例由作者自建，仅用于演示输入与复核流程。

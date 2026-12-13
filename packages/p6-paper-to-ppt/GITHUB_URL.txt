@@ -1,1 +1,2 @@
 https://github.com/Xutomatoking/zzu-p2-skills/tree/main/packages/p6-paper-to-ppt
+SKILL.md

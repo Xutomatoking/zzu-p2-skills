@@ -17,7 +17,7 @@ def convert(plan, blocks):
             raise ValueError(f"原文中找不到 {locator} 的引文")
         return {"locator": locator, "quote": quote}
 
-    acts = ("question", "method", "result")
+    acts = ("question", "method", "result","conclusion")
     entities, relations, quantities = [], [], []
     labels = {}
     for entry in plan["nodes"]:

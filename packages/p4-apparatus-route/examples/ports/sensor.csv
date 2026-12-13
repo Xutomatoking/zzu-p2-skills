@@ -1,0 +1,4 @@
+step,device,from_device,incoming_flow,from_port,to_port
+1,NW,,,,
+2,SE,,,,
+3,Monitor,NW|SE,signal|signal,X1|X2,A1|A2

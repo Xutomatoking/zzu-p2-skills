@@ -16,6 +16,7 @@
     "duration_min": 12,
     "slide_count": 10,
     "template": null,
+    "citation_only": true,
     "slide_size": "16:9",
     "language": "English slide text, Chinese speaker notes allowed"
   },

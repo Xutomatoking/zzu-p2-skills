@@ -383,12 +383,14 @@ def _load_json(path: str, source_id: str) -> dict:
 
 def _paragraph_blocks(raw: str, source_id: str) -> list[dict]:
     blocks = []
+    # An ATX heading ends at the line break even without a blank line.
+    raw = re.sub(r"(?m)^([ \t]{0,3}#{1,6}[ \t]+[^\n]*)$", r"\n\n\1\n\n", raw)
     for para in re.split(r"\n\s*\n", raw):
         text = _clean_text(para)
         if not text:
             continue
-        kind = "heading" if re.match(r"^#{1,4}\s", para.strip()) or (
-            len(text) < 90 and not re.search(r"[。.!?；;]$", text)) else "para"
+        kind = "heading" if re.match(r"^#{1,6}\s", para.strip()) or (
+            len(text) < 90 and not re.search(r"[。.!?！？；;]$", text)) else "para"
         blocks.append({"locator": "%s:p1#b%02d" % (source_id, len(blocks) + 1), "page": 1,
                        "idx": len(blocks) + 1, "text": text, "bbox": None, "kind": kind})
     return blocks

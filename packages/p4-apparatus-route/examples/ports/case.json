@@ -1,0 +1,1 @@
+{"case_id": "p4-ports", "title": "Water stations", "fixture": true, "fixture_note": "自建台架教学案例，非官方案例。", "materials": ["sensor.csv"], "output_contract": ["流程图", "实体与关系清单", "步骤数值", "来源与定位", "导出检查"], "constraints": {"canvas_mm": [155, 92], "min_dpi": 300, "formats": ["svg", "pdf", "png"]}}

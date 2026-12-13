@@ -63,7 +63,15 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
         _expand_unknown(cim)
         ev_mod.resolve(cim, materials)
         if mechanism:
-            cim_mod.admit_relations(cim, materials)
+            optical = (cim_mod.optical_path(materials) if profile.get("id") == "p1"
+                       and cim.get("meta", {}).get("producer") == "optical_path" else None)
+            if optical:
+                cim = optical
+            else:
+                cim.setdefault("meta", {})["profile"] = profile.get("id")
+                cim_mod.admit_relations(cim, materials)
+                if cim.get("meta", {}).get("producer") == "optical_path":
+                    cim["meta"]["producer"] = "unverified_path"
     if stage != "prepare":
         cim_mod.attach_doc_order(cim, materials)
     write_json(os.path.join(work_dir, "cim.json"), cim)
@@ -78,7 +86,11 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                       "pass_rate": 1.0, "clean": False})
 
     constraints = case.get("constraints") or {}
-    title = case.get("title") or _title_from(materials) or "Scientific schematic"
+    title = case.get("title")
+    if not title and profile.get("fallback_title"):
+        title = next((b["text"] for _, b in mat_mod.all_blocks(materials)
+                      if b["kind"]=="heading" and 0<len(b["text"].strip())<=36),profile["fallback_title"])
+    title = title or _title_from(materials) or "Scientific schematic"
     scene = scene_mod.build_figure(cim, profile, engine, constraints, materials, title)
     scene_b = scene_mod.build_figure(cim, profile, engine, constraints, materials, title)
 
@@ -109,6 +121,14 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
             qa_report["three_act"] = sequence.three_act(cim, materials, profile)
         checked, issues = sequence.source_check(cim, materials, profile)
         qa_report.update(checked)
+        if grammar=="sequence" and checked.get("source_rows_match") and any("footprint" in e for e in cim["entities"]):
+            from footprint import plan
+            spatial = plan(cim,out_dir)
+            qa_report["plan_view"]=spatial
+            if spatial.get("paths"):
+                artifacts["plan_view"]=spatial["paths"]
+            if not spatial["ok"]:
+                issues.append({"item":"plan_view","reason":"Check coordinates, footprint overlap or readability","detail":spatial["issues"]})
         if issues:
             val["issues"].extend(issues)
             val["ok"] = False
@@ -160,6 +180,21 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                                          for check in sc["checks"] if not check["ok"])
 
     issue = material_issue(materials)
+    if not issue and "cim" in sc["failed"]:
+        blocked = {u.get("reason") for u in cim.get("uncertainty",[])}
+        if "node_budget_exceeded" in blocked:
+            issue = InputIssue("constraint_conflict","节点数量超过单图容量。请按条件或子图拆分，复核未画出的关系。")
+        elif blocked & {"conflicting_polarity","ambiguous_alias","dependency_conflict","undirected_association"}:
+            issue = InputIssue("semantic_incomplete","别名或关系方向冲突。已隔离争议项，请核对原文及对应条件。")
+    if not qa_report.get("plan_view",{}).get("ok",True):
+        issue = InputIssue("constraint_conflict","俯视图坐标、占位重叠或标注需复核，详见 qa.plan_view。")
+    if qa_report.get("unknown_downstream"):
+        issue = InputIssue("semantic_incomplete","未注明下游，已保留已知连接，请核查 qa.unknown_downstream。")
+    if qa_report.get("missing_parameters"):
+        affected = ", ".join(row["device"] for row in qa_report["missing_parameters"])
+        issue = InputIssue("constraint_conflict",f"{affected} 的参数名、数值或单位缺失或无效。保留已核对的连接，参数待补。")
+    if qa_report.get("comparison_issues"):
+        issue = InputIssue("constraint_conflict", "摘要中的结论、读数或条件无法相互印证。请复核引用行和单位。")
     if cim.get("meta", {}).get("missing_predecessors"):
         issue = InputIssue("missing_input:predecessors", "材料未给出可核验的三幕前驱链。请补充阶段和前驱记录。")
     if issue:
@@ -345,7 +380,10 @@ def _aggregate_geometry(scene: dict) -> dict:
     offcanvas = sum(len(p["qa"]["offcanvas"]) for p in scene.get("panels", []))
     overflow = sum(len(p["qa"]["text_overflow"]) for p in scene.get("panels", []))
     crossings = sum(p["qa"]["edge_crossings"] for p in scene.get("panels", []))
-    fonts = [p["qa"]["min_font_pt"] for p in scene.get("panels", [])] or [0]
+    fonts = [float(item["size"]) for item in scene.get("items",[])
+             if item.get("t")=="text" and item.get("size") and str(item.get("s","")).strip()]
+    if not fonts:
+        fonts = [p["qa"]["min_font_pt"] for p in scene.get("panels", [])] or [0]
     return {"unfitted_panels": sum(p.get("fits") is False for p in scene.get("panels", [])),
             "overlaps": overlaps, "offcanvas": offcanvas, "text_overflow": overflow,
             "edge_crossings": crossings, "min_font_pt": min(fonts),
@@ -465,7 +503,14 @@ def _caption_md(cim, scene, qa):
         caption += ["Mean fold change for " + ", ".join(groups) + " by " +
                     " / ".join(binding["categories"]) + ". Error bars show one standard deviation.", ""]
     elif sequence := qa.get("step_sequence"):
-        if sequence.get("topology") == "branched":
+        for phase_id,data in sorted(sequence.get("phases",{}).items()):
+            caption.append(f"- Phase {phase_id} · {data['name']} — "+", ".join(data["members"]))
+        if any(r.get("from_port") for r in sequence["links"]):
+            labels = {step["id"]:step["label"] for step in sequence["steps"]}
+            for i,r in enumerate(sequence["links"],1):
+                caption.append(f"- R{i} {labels[r['src']]} {r.get('from_port','')} → {labels[r['dst']]} {r.get('to_port','')} ({r['flow']})")
+            caption.append("")
+        elif sequence.get("topology") == "branched":
             labels = {step["id"]: step["label"] for step in sequence["steps"]}
             caption.extend(f"- {labels[link['src']]} → {labels[link['dst']]} ({link['flow']})"
                            for link in sequence["links"])
@@ -473,7 +518,12 @@ def _caption_md(cim, scene, qa):
         else:
             caption += [" → ".join(step["label"] for step in sequence["steps"]), ""]
     elif acts := qa.get("three_act"):
-        for letter, role in zip("ABC", ("question", "method", "result")):
+        for letter, role in zip("ABCD", ("question", "method", "result","conclusion")):
+            if role not in acts:
+                continue
+            if role == "result" and qa.get("comparison_issues"):
+                caption.append("C · Result — Comparison needs review")
+                continue
             caption.append(f"{letter} · {role.title()} — " + " / ".join(e["label"] for e in acts[role]))
         caption.append("")
     caption.append("Measurement units and statistical notation: " + (", ".join(units) if units else

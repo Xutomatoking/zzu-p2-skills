@@ -33,3 +33,9 @@ python src/reproduce.py --stage build --cim work-prose/abstract.cim.json --input
 原文明确给出两组共用的条件时，在 `conditions` 数组中逐项写入 `label`、`locator` 和可选的 `quote`。程序将通过重切的短语排在主图顶部。若结论另有限定语，可在 `result_scope` 中以相同格式摘录该短语，引文须同时包含结果标签。限定语显示在结果框内。若限定语已在结果标签内，可直接保留该标签。纸梁示例的三个条件为同纸、同跨度、同载荷，结论限于本次观察。
 
 [内核方法](docs/method.md) · [示例 A/B 实测](docs/ab.md)
+
+## 补充核查范围
+
+三组及以上的表格可核对“Silk is longest”或“乙组最低”这类单一极值结论。按组核对条件、时间及单位，支持毫米、厘米和米之间换算。并列时提示复核。正文映射中也会核对每组唯一的带引文读数与明确的比较方向，保留原始读数并标注冲突。只支持有限的比较词，缺读数不能验证，仅引文匹配不能证明结论成立。
+
+表格可在 method 行的 procedure 列逐字给出测量手段，在 result 行的 scope 列注明适用范围。每项限 80 字。例为 Measure with ruler 和 This trial only。方法、读数、时间、条件保留各自的证据标识。已支持的方向比较遇到两组 procedure 不一致时提示复核，不用 scope 替代实验条件。

@@ -22,11 +22,18 @@ cat /tmp/ex6out/selfcheck.md      # 期望 5/5 PASS
 
 ## 预期结果（示例，不是评测结果）
 
-- 10 页 / 12.0 分钟；每页一个可反驳的主张，右侧一张证据卡（引文 + 图号 + locator）。
-- 第 4 页嵌入同一内核渲染的通路示意条（矢量，不是贴图）。
-- `deck.pptx` 每个文本都是真文本框、每页有真备注；`deck.pdf` 10 页、16:9。
-- `previews/` 每页一张 PNG，`contact-sheet.png` 一屏看全。
-- `slide_evidence.json` 的每条 `quote` 都能在 `material.md` 里逐字找到。
+- 主讲 10 页，预算 12 分钟，逐页保留原文定位与备注。
+- 文字材料仅含图注，遇到缺少原图的引用，核对 `result.json` 的不确定性记录。
+- 发布前在演示软件内检查模板背景和字体。这里的 PDF 与 PNG 来自共用版面。
 
-若宿主没有 LibreOffice，预览由同几何矢量页渲染（`result.json` 会注明），这是**如实标注**的降级，
-不是冒充 PowerPoint 导出。
+## 独立图文件与 4:3 模板
+
+以下脚本需要 Pillow 10.1 或以上版本和 python-pptx。脚本生成五段说明、两个带单位的合成观测图、4:3 模板和含图号与校验值的输入文件。可在生成时追加 `--template your.pptx` 使用自己的模板。选择未用过的空目录。
+
+```bash
+python3 examples/make_charts.py /tmp/junction-demo
+python3 src/reproduce.py --input /tmp/junction-demo --work /tmp/junction-work --out /tmp/junction-output
+cat /tmp/junction-output/figure_audit.json
+```
+
+在第三页核对等待秒数，在第四页核对步行距离。两页图片应保留原始字节、比例和四边，页内文本可独立编辑。用相同路径置换任意一幅图而不更新校验值，改用新的工作和输出目录复跑。预期对应图片被拒绝，状态为 partial。模拟研究仅用于核验流程。

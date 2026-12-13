@@ -50,7 +50,7 @@ def require_material(materials):
 MESSAGES = {
     "semantic_incomplete": "图元齐了但关系不足：这是语义未完成，不是版面或导出问题。",
     "evidence_incomplete": "部分元素没有可重切的引文，已在 uncertainty 列出。",
-    "geometry_unresolved": "版面存在重叠/溢出/越界，未能在当前 profile 下消除。",
+    "geometry_unresolved": "版面存在交叉、重叠、溢出或越界，未能在当前 profile 下消除。",
     "export_failed": "导出件未通过全部合规检查，详见 export_checks。",
     "contract_incomplete": "契约字段未能全部落到产物上。",
     "deliverable_check_failed": "交付物未通过全部检查，详见自检报告。",

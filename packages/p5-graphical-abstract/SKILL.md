@@ -38,3 +38,20 @@ CSV、TSV 或 XLSX 使用 `act, label, predecessors` 三列。幕取 `question`�
 | `failed` · `no_readable_material` | 输入目录缺少可引用的正文或数据行。检查文件内容及文字层。 |
 
 XLSX 输入使用各工作表首个非空行作为表头。程序读取列名匹配的数据表，按工作表序号和实际行号定位每条引文。请在 case.json 的 materials 中列出工作簿。
+
+## 两组读数与原图修订
+
+表格可增加 reading 或 value、unit、condition、minutes。读数保留正负号、精度和单位，条件在对应卡片显示。两组方法的结论宜从完整分支名开始，如 “North plate stayed cooler”。脚本对 cooler、higher、lower、更低、更高等明确方向词，在同单位、同条件和同时间下检查数值顺序。发现矛盾或无法归属时，图上标出条件或时间错配、错组或读数矛盾，无法归类时提示 Comparison needs review，状态为 partial，qa.comparison_issues 保留分支行和原句。复杂统计推断、速率、不同量纲与其他比较措辞需要人工核对，不能由数字大小直接推断。
+
+若工单要求修订已有 SVG，在 case.json 写入 "svg_revision": {"source":"original.svg","plan":"plan.json"}，使用同一入口。计划示例为 {"evidence":{"r":{"file":"note.txt","line":1,"quote":"Revised reading 17.5 cm"}},"edits":[{"id":"reading","field":"#text","before":"8.0 cm","after":"17.5 cm","evidence":"r"}]}。证据文件位于计划所在目录，按 UTF-8 读取。源图的命名图层与画布须保留。对照 edit_log.json、provenance.json 和 PDF 预览核验修改位置及证据。修订模式按原图尺寸导出，需自行核对另行指定的像素要求。
+
+### 修订核验范围
+
+新标签须逐字见于对应引文，未定问号使用 certainty 为 uncertain 的引文。核对数字的正负号、精度、单位和对应对象。verification 为 field_and_quote 的标记或颜色修改只核验字段和引文，方向及语义仍需看图确认。PDF 无法读回新文字时检查裁切和转曲。渲染优先使用 librsvg 或 CairoSVG，简单静态图可由 PyMuPDF 处理，包括绝对 M、L、H、V 直段的常用末端标记和单直线虚线。复杂 SVG 另需 Chromium 等完整渲染器。导出失败时保留 SVG 并标注 partial。
+
+表格模式还支持 mm、cm、m 和毫米、厘米、米之间的长度换算。保留原读数，比较时按十进制换算。若结果行指定时间或条件，它必须与两组一致。可写 “Strip A longer than Strip B” 或“甲条比乙条更长”，显式对照名应与另一分支相同。错组记为 comparison_wrong_arm，条件不一致记为 comparison_context_mismatch。未记录共同条件时，数值顺序通过也需要另行确认可比性。
+
+表格有四到六个方法分支时，同列共用 B Method 标题。复核导出图中的每个标签、每支箭头和分支汇合顺序。若额外条件或多行文本导致空间不足，应按用户允许的目标尺寸调整画布，保留所有原始分支。
+
+直接修改 SVG 几何属性不予通过。数值或连接发生改变时，从原数据表和坐标尺度或连接模型重新生成，并核对关联标签。
+在 method 之间用显式前驱表达先后顺序。独立结论可用 conclusion 连接在 result 后。多条不一致的原文读数保留在 comparison_issues 中供复核。

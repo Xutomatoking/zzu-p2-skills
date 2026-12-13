@@ -7,7 +7,7 @@
 - Python 3.10+
 - `python-pptx`（生成可编辑 deck、写备注、回读校验）
 - `PyMuPDF`（矢量页 → PDF / PNG）
-- `Pillow`（文本度量、拼版预览）
+- Pillow（文本度量、拼版预览，运行示例 make_charts.py 时请用 10.1 或更高版本）
 - `lxml`
 
 ```bash

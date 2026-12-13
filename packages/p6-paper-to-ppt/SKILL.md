@@ -48,7 +48,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 | 文件 | 内容 | 为什么重要 |
 |---|---|---|
-| `deck.pptx` | 16:9、真文本框、真备注，可按模板继承 | 可编辑性、可放映 |
+| `deck.pptx` | 采用指定模板尺寸，默认 16:9，含可编辑文本和讲者备注 | 可编辑性、可放映 |
 | `deck.pdf` | 与 PPTX 同一几何的矢量导出 | 换机不崩版 |
 | `previews/slide-*.png` | 每页一张，150 dpi | 评委不用打开 PPT 也能看 |
 | `slide_evidence.json` | 每页 → claim / quote / locator / figure | 可核验性 5 分 |
@@ -63,7 +63,9 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
    python3 /skills/weekly-skill/src/reproduce.py --stage prepare --input /input --out /app/output --work /app/work
    ```
 
-   `constraints.slide_count` 与 `duration_min` 是硬约束；每页 `minutes` 之和必须等于预算（±5%）。
+   用 `constraints.slide_count` 指定正文页数，`duration_min` 指定总时长。总时长含问答时填 `qa_minutes`，主讲按逐页权重分配剩余分钟。用 `outline.md` 核对时间窗。
+
+   提供 `constraints.template` 时沿用模板画布和母版，移除示例页，在空白版式放置可编辑文本。`template_report.json` 列出移除数与逐页文本核对结果，矢量预览不模拟母版背景。请另查自定义页脚、装饰和主题字体。
 
 2. **写 deck spec（Agent 负责内容）**
 
@@ -102,8 +104,8 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 | 情况 | 行为 |
 |---|---|
-| 模板 `.pptx` 缺失 | 用内置 16:9 母版，`uncertainty` 写明「no_template_supplied」 |
-| 模板存在但占位符不足 | 继承 slide size 与主题色，正文用自建文本框，报告 `template` 限制 |
+| 指定的模板文件缺失 | 用内置 16:9 母版，结果标记 `partial`，报告 `missing_input:template` |
+| 模板存在但占位符不足 | 沿用画布和母版，正文采用独立文本框及任务配置的颜色 |
 | 图号对不上 | 该页证据标 `figure_not_found`，`status=partial`，不猜编号 |
 | 页数超限 | 按 claim 重要性截断，`uncertainty` 记录被删页 |
 | 溢出版面 | 先缩字号到 `min_pt`，再砍 bullet，最后才缩文本框 |
@@ -118,13 +120,55 @@ cat /app/output/selfcheck.md    # 期望 5/5 PASS：contract / evidence / struct
 
 自动生成的备注会优先核对主张所在段的范围限制、观测方式或结果。打开 PPTX 备注页和 `slide_evidence.json`，通过 `note_evidence` 的定位及字符区间回读原句。页数不足时，仅在已有证据的句界拆页。
 
-- 预览 PNG 由**同一几何的矢量页**渲染，不是 PowerPoint 导出；环境里有 LibreOffice 时可以换，
-  但渲染器会在 `result.json` 里注明，绝不冒充。
-- 已验证：英文论文、10 页 / 12 分钟、单栏正文、内置母版。
-- 未验证：超宽表格、公式图片化、非 16:9 的旧模板、双屏演示备注打印机版式。
+- 预览 PNG 从同一套页面布局生成的矢量 PDF 渲染。原生放映效果和母版背景须在演示软件中复核。
+- 已验证英文论文、10 页 / 12 分钟、单栏正文、内置母版，以及有样页的 4:3 模板和含问答的教学报告。
+- 未验证超宽表格、公式图片化、双屏演示备注打印机版式。
 - 不联网；不写 `--out` 与 `--work` 以外的路径。
 
 ## A/B 与复用
 
 - `docs/ab.md`：BASE（把论文按句子切块贴页）与本 Skill 的对照，指标从产物算。
 - `examples/`：自建同构示例（`case.json` + `task.md` + `material.md` + `model.example.json`）。
+ 
+## 单段摘要的页级核对
+
+同段含结果和至少两类其他论证内容，且候选句超过页数时，自动模式先去重，再按句筛选主张。逐页检查 `slide_evidence.json` 的 `claim` 是否覆盖研究问题、比较方法、主要估计与适用范围。特别核对以下两点。
+
+- 把摘要中的既往发现、示意图和探索性结果与本研究的主要结果分开。对照 `evidence.figure` 与原文，中文图表编号只表示文字引用，不能证明已提取图片。
+- 用原段落的 `[char_start:char_end]` 回读引句，确认负号、单位和区间。对照讲者备注中的过渡语及下一页主题。规则只能识别常见措辞，遇到多项研究共用摘要或交叉引用时，使用人工核定的 `--cim`。
+
+### 精确定位与讲解提示
+
+逐页对照 `outline.md` 和 PPTX 讲者备注。形如 `S1:p1#b03[80:145]` 的记录使用材料块内从零开始、末端不含的字符范围。遇到同一段中的次要或探索性终点、成本及既往研究时，先检查与主张是否属于同类证据。自动生成的同段补充还需匹配主题词，缺少对应依据时只保留讲解提示。短句页可能附一条讨论问题，问题不代表论文结论。若源文件含糊，请人工核查人群、观察时间和终点。
+
+## 论文另附独立图表文件
+
+在 `case.json` 内填写 `constraints.figure_map`，例如 `{"Figure 2":{"path":"delay.png"},"图 3":"distance.png"}`。映射项表示本次必须展示的图片。把主张选在逐字含有该图号的原句上，必要时用 `--cim` 指定页序。一页限一张映射图。支持 Fig.、Figure、Table、图、表与数字编号，分图字母须一致。只读输入目录内的静态 PNG 或 JPEG，推荐 RGB PNG。若有可信源文件摘要，可在 path 旁提供 sha256。不要自行猜测图号与文件的对应关系。
+
+核对 `slide_evidence.json` 的原图路径、图号、来源哈希与文字引文。查看 `figure_audit.json` 中 PPTX 图片字节、四边裁切、宽高比、PDF 图片位置和 RGB 像素、PNG 全页重渲染结果。未使用、重号、缺失、校验错误或回读不一致时按 partial 处理，保留可复核正文。遇到调色板、透明度或色彩转换时，RGB 核对可能失败。像素比对不能证明图内数字和主张在科学意义上一致，须逐一复核图例和单位。插入图片保留原貌，图内数据点不可单独编辑。
+
+可用 `examples/make_charts.py` 在本地生成合成材料与模板，参见 `examples/README.md`。
+
+## 分离图像复核
+
+`figure_map` 中的文件名及图片文本元数据 Title、Description、Caption 如含可识别图号，必须与映射一致。不同编号复用同一文件摘要会暂停这几张插图并保留正文，详见 `figure_audit.json.errors`。多面板请分别提供标清编号的独立图片。无编号元数据仍依赖作者映射，`reference_signals` 为空时尤其要逐张核实原图。未执行 OCR，图片内的数值、单位和内容语义均需人工核对。
+
+### 长文中的引文范围
+
+在自动选页时，独立的 References、Bibliography 或参考文献等标题之后的文献条目不作为正文主张，附录与补充材料标题恢复取句。检查 `selection.json` 中跳过的块号与所选主张。显式映射图号优先保留，研究问题、方法和范围也占页数。核实图注是否确属本文结果。若标题与条目混排在同一个 PDF 文本块中，或多个研究共用相似图号，请手工提供带定位的页稿。
+
+### 无映射复合图
+
+PDF 图注带有 (A)、(B) 等标记时，检查与图注同页、同一行或连续矩形网格的候选位图及左上方可提取的独立字母。每个字母必须唯一对应一幅位图，且不能与其他图注竞争。检查 `panel_audit.json` 的源文件、定位、面板框、整图框及摘要。缺失或歧义会暂停该图并返回 partial。按图注字母顺序从左到右逐行核对，grid 给出行列数，tags 给出标签框。另有 figure_map 时，未映射的 PDF 候选图仍须过此检查。只支持下方有图注、各行列对齐、标签可从文字层读取的布局。异形拼图、内嵌文字和扫描件请单独核对。
+
+### 来源与图像复核
+
+核对 result.json 的 uncertainty 和每页的 evidence。主张与引文不完全一致时，展示引文，尤其要保留否定、比较对象、单位和范围。显式的“本研究：既往综述……”归属矛盾另见 source_review.json。请人工检查隐含转述、跨句和跨文献归属。
+
+PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF 提取区域中位图有效分辨率低于 72 DPI 时，保留待复核稿，检查 no_matching_source_graphic、unit_conflict 和 low_resolution_source。72 DPI 是内部提示线，不代表出版质量标准。source_images 的 pixels、bbox 和 effective_dpi 分别记录源像素、原文显示框与有效分辨率，输出栅格化 DPI 不能替代源分辨率。纯文本材料仅作引文的图号不强制配图，可在指定幻灯片设置 require_figure 为 true。
+
+### 起始稿修订
+
+在 case.json 的 constraints.source_deck 填写输入目录中的 PPTX 文件名。先从工作目录 original_pages.json 找到原生 slide_id，再在 case.json 顶层 edits 中指定修改。shorten 需提供 slide_id、text 和 replacement。检查 edit_log.json 和保留页，另存原稿。普通论文转稿时省略 source_deck。
+
+仅当任务明确接受图号或文字引文且无需展示原图时，才可显式设置 constraints.citation_only 为 true。找不到原图的非图页会标注 citation_only_no_graphic，讲者备注说明未匹配到图像。需要原图时保持默认，切勿用该选项跳过缺图核验。

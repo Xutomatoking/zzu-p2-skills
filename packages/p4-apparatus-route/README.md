@@ -18,7 +18,7 @@ python src/reproduce.py --input examples --out output --work work
 python src/reproduce.py --input examples/branch --out output-branch --work work-branch
 ```
 
-在这份教学记录中，流量计与旁通管并行进水，再流入称重容器。流量计还通过独立信号线把读数送至记录器。对照 `caption.md` 的六条有向连接和 `result.json` 的 `qa.step_sequence.links`。图中相邻的设备仅在有记录时连线。当前输入描述单一起点、按编号前进的路线，闭环反馈需要其他图式表达。
+在这份教学记录中，流量计与旁通管并行进水，再流入称重容器。流量计还通过独立信号线把读数送至记录器。对照 `caption.md` 的六条有向连接和 `result.json` 的 `qa.step_sequence.links`。图中相邻的设备仅在有记录时连线。多个独立入口可留空前驱，在下游合并。显式回流用 return_to 和 return_flow 指向可达的上游设备。纯文本例子为「物料：水箱 → 水泵 → 水槽；信号：水泵 → 记录器」，图中 Node 编号只表示排布顺序。
 
 ## 核查产物
 

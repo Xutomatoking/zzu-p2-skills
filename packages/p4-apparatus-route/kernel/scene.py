@@ -128,6 +128,88 @@ def split_panels(cim: dict, materials: dict, constraints: dict, profile: dict) -
     return panels
 
 
+def _optical_scene(cim, profile, engine, title, w, h):
+    """Use a common axis and proportional spacing only when distances are known."""
+    readings = {n["role"]: n for n in cim["numerics"]}
+    factors = {"mm":1, "cm":10, "m":1000, "毫米":1, "厘米":10, "米":1000}
+    def distance(k):
+        n = readings.get(k)
+        return float(n["value"])*factors[n["unit"]] if n else 0
+    count = len(cim["relations"])
+    lengths = [distance(str(i)) for i in range(count)]
+    total = sum(lengths)
+    scaled = bool(total and min(lengths)/total >= (.22 if count == 2 else .18))
+    x = [w*(.15+.7*(sum(lengths[:i])/total if scaled else i/count)) for i in range(count+1)]
+    y = h*.48
+    accent, light = "#075D70", "#C76519"
+    size = min(14, max(7, w*.028))
+    fit = engine.fit(title, size*1.4, w*.88, h*.18, min_pt=7, max_lines=2)
+    items = [_text_item(f"title_{i}", w*.06, h*.1+i*fit["size"]*1.2, s, fit["size"],
+                        weight="bold") for i,s in enumerate(fit["lines"])]
+    labels = ["Light source"] + [e.get("lens_form","Lens") for e in cim["entities"][1:-1]] + ["Screen"]
+    if count > 2:
+        labels[0] = "Source"
+        for i,e in enumerate(cim["entities"]):
+            text = labels[i]+" "+e["label"]
+            clearance = min(x[i]-x[i-1] if i else 2*x[i], x[i+1]-x[i] if i<count else 2*(w-x[i]))
+            size = max(8.5, min(size, size*(clearance-5)/max(1, engine.width(text,size,"bold"))))
+    for i,e in enumerate(cim["entities"]):
+        key = e["id"]
+        center = x[i]
+        items.append(_text_item("name_"+key, center, y-h*.2, labels[i]+" "+e["label"],
+                                size, anchor="middle", weight="bold", cim=key, layer="labels"))
+        if not i:
+            items.append(dict(t="ellipse",id="lamp",cx=center,cy=y,rx=size,ry=size,fill="#FFDB94",
+                              stroke=light,sw=1.3,cim=key,layer="components"))
+        elif labels[i] in ("Concave","Convex"):
+            rim = []
+            for side in (-1,1):
+                for j in range(33):
+                    u = side*(j/16-1)
+                    radius = (.18+.46*u*u if labels[i]=="Concave" else .64-.54*u*u)*size
+                    rim.append([center+side*radius,y+u*h*.15])
+            items.append(_poly_item("component_"+key,rim,fill="#D7EBF1",stroke=accent,sw=1.2,
+                                    closed=True,cim=key,layer="components"))
+        else:
+            items.append(_rect_item("component_"+key, center-size*.35, y-h*.15, size*.7, h*.3,
+                                     fill="#D7EBF1" if i<count else "#E6ECEC", stroke=accent,
+                                     sw=1.2, r=size*.34 if i<count else 0, cim=key, layer="components"))
+        focal_key = "focal" if i == 1 else f"focal_{i-1}"
+        focal = readings.get(focal_key)
+        if focal:
+            items.append(_text_item(focal_key,center,y+h*.21,"f = "+focal["value"]+" "+focal["unit"],size,
+                                    fill=accent,anchor="middle",cim=focal["id"],layer="labels"))
+        start = y+h*(.225 if focal else .17)
+        items.append(_line_item("guide_"+key, center,start,center,h*.79,
+                                stroke=MUTED,dash=[2,2],cim=key,layer="dimensions"))
+    for i,e in enumerate(cim["relations"]):
+        l,r = x[i:i+2]
+        extent = {"Source":1, "Light source":1, "Concave":.18, "Convex":.64}
+        path = [[l+extent.get(labels[i],.35)*size,y], [r-size*extent.get(labels[i+1],.35),y]]
+        items.extend(_edge_items(dict(id="e_"+e["id"],cim=e["id"],pts=path,head="arrow"),profile))
+        if n := readings.get(str(i)):
+            k = n["id"]
+            items.append(_line_item("span_"+k,l,h*.77,r,h*.77,stroke=accent,cim=k,layer="dimensions"))
+            items.append(_text_item("value_"+k,(l+r)/2,h*.74,n["value"]+" "+n["unit"],size,
+                                    fill=accent,anchor="middle",cim=k,layer="dimensions"))
+    note = "Light direction    /    Proportional spacing" if scaled else "Light direction    /    Schematic spacing"
+    items.append(_text_item("key",w*.06,h*.92,note,size*.85,fill=MUTED,layer="legend"))
+    boxes = []
+    for it in items:
+        if it["t"] == "text":
+            width = engine.width(it["s"],it["size"],it["weight"])
+            left = it["x"] - (width/2 if it["anchor"]=="middle" else 0)
+            boxes.append(dict(id=it["id"],size=it["size"],box=[left,it["y"]-it["size"],left+width,it["y"]]))
+    qa = lay.geometry_qa({"nodes":boxes,"edges":[],"bands":[]},(w,h),0)
+    qa.update(node_count=count+1,edge_count=count)
+    return dict(kind="figure",canvas=dict(w=w,h=h,dpi=profile["canvas"]["dpi"],bg="#FFFFFF"),units="pt",
+                items=items,provenance={i["id"]:i["cim"] for i in items if i.get("cim")},
+                panels=[dict(id="P0",label="",qa=qa,fits=not fit["overflow"] and h>=120 and w>=210,overflow={})],
+                legend=[dict(kind=e["kind"],label=s,color=light if i==0 else accent)
+                        for i,(e,s) in enumerate(zip(cim["entities"],labels))],
+                meta=dict(profile="p1",title=title,proportional_spacing=scaled))
+
+
 # ---------------------------------------------------------------- figure
 def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict,
                  materials: dict, title: str) -> dict:
@@ -139,11 +221,21 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     if (not isinstance(canvas_mm, (list, tuple)) or len(canvas_mm) != 2
             or not all(isinstance(v, (float, int)) and math.isfinite(v) and v > 0 for v in canvas_mm)):
         raise InputIssue("constraint_conflict", "画布尺寸需要两个正数，单位为毫米。")
+    if profile["layout"].get("grammar") == "sequence" and not any(constraints.get(k) for k in ("canvas_mm","canvas_px")):
+        loops = sum(bool(r.get("feedback")) for r in cim["relations"])
+        if loops:
+            canvas_mm = [canvas_mm[0], max(canvas_mm[1], 58 + 16*loops)]
     w, h = map(mm2pt, canvas_mm)
+    if profile.get("id") == "p1" and cim.get("meta", {}).get("producer") == "optical_path":
+        return _optical_scene(cim, profile, engine, title, w, h)
+    if profile["id"]=="p3" and cim.get("meta",{}).get("producer")=="extract_rules":
+        cim = dict(cim, entities=[dict(e,label=e["label"]+" ("+", ".join(e["aliases"])+")")
+                                  if e.get("alias_sources") else e for e in cim["entities"]])
     margin = mm2pt(cv.get("margin_mm", 5))
     typ = profile["type"]
     lay_cfg = profile["layout"]
     colors = {k: v for k, v in _kind_colors(cim, profile).items()}
+    colors.update({e["kind"]:e["encoding_color"] for e in cim.get("entities",[]) if e.get("encoding_color")})
 
     items, provenance = [], {}
     if cim.get("meta", {}).get("missing_predecessors") and not cim["entities"]:
@@ -154,8 +246,10 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     # ---- title
     cursor_y = margin
     if lay_cfg.get("title", True) and title:
-        plan = engine.fit(title, float(typ["title"]), w - 2 * margin, 40,
-                          min_pt=float(typ["min_pt"]), max_lines=2)
+        # The PDF and SVG exporters may synthesize bold with a wider font.
+        title_width = (w - 2 * margin) * (.82 if profile["id"] == "p3" else 1)
+        plan = engine.fit(title, float(typ["title"]), title_width, 40,
+                          min_pt=float(typ["min_pt"]), weight="bold", max_lines=2)
         for i, line in enumerate(plan["lines"]):
             y = cursor_y + engine.ascent(plan["size"]) + i * engine.line_height(plan["size"])
             items.append(_text_item("t_title_%d" % i, margin, y, line, plan["size"],
@@ -163,10 +257,19 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         cursor_y += plan["height"] + 4
 
     conditions = []
-    if lay_cfg.get("grammar") == "three_act" and cim.get("abstract_notes"):
-        from .sequence import abstract_note_supported
-        verified = [n for n in cim["abstract_notes"] if abstract_note_supported(n, cim, materials)]
-        cim = {**cim, "abstract_notes": verified}
+    if lay_cfg.get("grammar") == "three_act":
+        from .sequence import abstract_note_supported, visible_abstract_quantities, comparison_issues
+        reasons = {"conflicting_readings":"Conflicting readings", "comparison_tied": "Equal readings at the extreme",
+                   "comparison_context_mismatch": "Comparison blocked by condition or time mismatch",
+                   "comparison_wrong_arm": "Comparison blocked by wrong group",
+                   "comparison_contradicts_readings": "Comparison conflicts with readings"}
+        conflicts = {issue["item"]: reasons.get(issue["reason"], "Comparison needs review")
+                     for issue in comparison_issues(cim, materials)}
+        if conflicts:
+            cim = {**cim, "entities": [dict(e, label=conflicts[e["id"]]) if e["id"] in conflicts
+                                       else e for e in cim["entities"]]}
+        verified = [n for n in cim.get("abstract_notes", []) if abstract_note_supported(n, cim, materials)]
+        cim = {**cim, "abstract_notes": verified, "numerics": visible_abstract_quantities(cim, materials)}
         conditions = [n for n in verified if n["kind"] == "condition"]
     if conditions:
         size = max(6.0, float(typ["note"]))
@@ -209,6 +312,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     order = lay_cfg.get("kind_order", [])
     legend_kinds.sort(key=lambda k: (order.index(k) if k in order else 99, str(k)))
     legend_h = 16.0 if (lay_cfg.get("legend", True) and legend_kinds and not conditions) else 0.0
+    if lay_cfg.get("grammar") == "three_act" and any(n["kind"]=="row_condition" for n in cim.get("abstract_notes", [])):
+        legend_h = 0.0  # each card already names its act and condition
     tier_legend = any(r.get("confidence") in ("verified", "inferred") for r in cim["relations"])
     if tier_legend and legend_h:
         legend_h += 12
@@ -284,9 +389,28 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                         band["x"] + 3, band["y"] + float(typ["zone_label"]) + 1,
                                         band["label"], float(typ["zone_label"]), fill=MUTED,
                                         layer="zone"))
+        if profile.get("id")=="p1":
+            members = {}
+            for rel in p["relations"]:
+                if rel.get("type")=="contains":
+                    members.setdefault(rel["src"],set()).add(rel["dst"])
+            for parent,ids in members.items():
+                group = [n for n in rep["nodes"] if n["cim"] in ids]
+                if group:
+                    x0,y0 = min(n["x"] for n in group),min(n["y"] for n in group)
+                    x1,y1 = max(n["x"]+n["w"] for n in group),max(n["y"]+n["h"] for n in group)
+                    items.append(_rect_item("group_"+p["id"]+"_"+parent,x0-3,y0-3,x1-x0+6,y1-y0+6,
+                                            fill=None,stroke="#477287",sw=.7,r=2,cim=parent,layer="zone"))
         for ed in rep["edges"]:
-            items.extend(_edge_items(ed, profile))
+            items.extend(_edge_items(ed, profile, rep["nodes"]))
             provenance[ed["id"]] = ed["cim"]
+        if grammar == "three_act":
+            methods = [n for n in rep["nodes"] if n["kind"] == "method" and "heading" not in n]
+            if methods:
+                first = min(methods,key=lambda n:n["y"])
+                items.append(_text_item("method_heading", first["x"]+first["w"]/2, first["y"]-3,
+                                        "B  Method", 6, fill=colors["method"], weight="bold",
+                                        anchor="middle", layer="node_label"))
         for nd in rep["nodes"]:
             color = colors.get(nd["kind"], "#888888")
             items.append(_rect_item(nd["id"], nd["box"][0], nd["box"][1],
@@ -304,7 +428,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                         weight="bold", anchor="middle", cim=nd["cim"],
                                         layer="node_label"))
                 top += 7
-                top -= sum(s["height"] for s in nd.get("measurements", [])) / 2
+            top -= sum(s["height"] for s in nd.get("measurements", [])) / 2
             for i, line in enumerate(lines):
                 base = top + engine.ascent(nd["size"]) * 0.98 + i * lh
                 items.append(_text_item("%s_t%d" % (nd["id"], i),
@@ -314,7 +438,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             measurement_y = top + block_h
             for i, measure in enumerate(nd.get("measurements", [])):
                 measurement_y += measure["height"]
-                items.append(_text_item(f"{nd['id']}_q{i}", nd["x"] + nd["w"] / 2,
+                items.append(_text_item(f"{nd['id']}_q{i}", nd["x"] + nd["w"] / 2 + measure.get("x_offset",0),
                                         measurement_y - 1, measure["s"], measure["size"],
                                         fill=INK, anchor="middle", cim=measure["id"], layer="node_label"))
         panel_reports.append({"id": p["id"], "label": p.get("label"),
@@ -336,15 +460,35 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             items.extend([_line_item("lg_solid", margin, y-2, margin+13, y-2, layer="legend"),
                           _text_item("lg_verified", margin+16, y, "Verified", size, layer="legend")])
             x = margin + 24 + engine.width("Verified", size)
-            items.extend([_line_item("lg_dash", x, y-2, x+13, y-2, dash=[3, 2], layer="legend"),
-                          _text_item("lg_inferred", x+16, y, "Inferred from co-occurrence (unconfirmed)",
-                                     size, layer="legend")])
+            if any(r.get("confidence") == "inferred" for r in cim["relations"]):
+                inferred_label = ("Undetermined relationship" if profile["id"] == "p3" else
+                                  "Inferred from co-occurrence (unconfirmed)")
+                items.extend([_line_item("lg_dash", x, y-2, x+13, y-2, dash=[3, 2], layer="legend"),
+                              _text_item("lg_inferred", x+16, y, inferred_label,
+                                         size, layer="legend")])
     if foot_h:
         foot = lay_cfg.get("caption") or _footnote(cim, profile, materials)
+        if profile["id"] == "p3":
+            types = {r["type"] for r in cim["relations"]}
+            keys = [("activates","Arrow = activation"), ("inhibits","T-bar = inhibition"),
+                    ("degrades","T-bar = degradation"), ("binds","Dot = binding"),
+                    ("modifies","Open arrow = modification"), ("translocates","Dashed arrow = transport"),
+                    ("secretes","Arrow = secretion"), ("unknown","Dashed ? = undetermined")]
+            foot = "     ".join(text for kind,text in keys if kind in types)
+            if engine.width(foot,typ["note"]) > w-2*margin:
+                foot = "   ".join(text.replace(" = ", " ") for kind,text in keys if kind in types)
+        if grammar=="sequence":
+            used={edge["type"] for edge in cim["relations"]}
+            foot="     ".join(s for k,s in [("flows_to","Solid arrow = material flow"),("signal","Dashed open arrow = signal")] if k in used)
         if tier_legend and not lay_cfg.get("caption"):
             foot = "Solid = verified. Dashed ? = inferred from co-occurrence without an assertion in the source."
+        if profile["id"]=="p1" and any(r["type"]=="contains" for r in cim["relations"]):
+            foot = "Outlined group = contained modules. Arrow = sequence."
+        note_size = float(typ["note"])
+        if profile["id"] == "p3":
+            note_size *= min(1,(w-2*margin)/max(1, engine.width(foot,note_size)))
         items.append(_text_item("footnote", margin, h - margin - 1.5, foot,
-                                float(typ["note"]), fill=MUTED, layer="footnote"))
+                                note_size, fill=MUTED, layer="footnote"))
 
     scene = {
         "kind": "figure",
@@ -453,7 +597,7 @@ def _footnote(cim: dict, profile: dict, materials: dict) -> str:
 
 
 # ------------------------------------------------------------------- edges
-def _edge_items(ed: dict, profile: dict) -> list:
+def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
     sw = float(profile["stroke"]["flow"])
     pts = ed["pts"]
     out = []
@@ -469,7 +613,7 @@ def _edge_items(ed: dict, profile: dict) -> list:
         tip = [tip[0] - ux * bar_gap, tip[1] - uy * bar_gap]
     size = 4.6
     base = [tip[0] - ux * size, tip[1] - uy * size]
-    draw_pts = [list(p) for p in pts[:-1]] + [tip if bar_gap or head == "open" else base]
+    draw_pts = [list(p) for p in pts[:-1]] + [tip if bar_gap or head in ("open","none") else base]
     out.append(_poly_item(ed["id"], draw_pts, stroke=EDGE, sw=sw, closed=False,
                           dash=ed.get("dash"), cim=ed["cim"], layer="edge"))
     if head == "arrow":
@@ -496,9 +640,32 @@ def _edge_items(ed: dict, profile: dict) -> list:
         out.append(_line_item(ed["id"] + "_o2", tip[0], tip[1],
                               base[0] + uy * half, base[1] - ux * half,
                               stroke=EDGE, sw=sw, cim=ed["cim"], layer="edge_head"))
+    if ed.get("wire"):
+        key,x,y=ed["wire"]
+        w = 6 + 5*len(key)
+        out.append(_rect_item(ed["id"]+"_badge",x-w/2,y-5.5,w,11,
+                              fill="#FFFFFF",stroke=EDGE,sw=.65,r=3,cim=key,layer="edge_label"))
+        out.append(_text_item(ed["id"]+"_wire",x,y+2.7,key,8,fill=EDGE,weight="bold",
+                              anchor="middle",cim=key,layer="edge_label"))
     if ed.get("label"):
         offset = profile["layout"].get("edge_label_offset", 3)
         x, y = ed["label_pos"]
+        if ed["label"].startswith("under condition "):
+            horizontal = [(a,b) for a,b in zip(pts,pts[1:]) if a[1]==b[1]]
+            if horizontal:
+                a,b = max(horizontal, key=lambda ab: abs(ab[0][0]-ab[1][0]))
+                x,y = (a[0]+b[0])/2, a[1]
+                offset = max(offset, 4)
+                size_pt = float(profile["type"]["note"])
+                half_width = len(ed["label"])*size_pt*0.30
+                for fraction in (.5,.33,.67,.25,.75):
+                    center = a[0]+(b[0]-a[0])*fraction
+                    if min(abs(center-end[0]) for end in (a,b)) < half_width+3:
+                        continue
+                    if not any(n["x"]-half_width-3 < center < n["x"]+n["w"]+half_width+3
+                               and n["y"]-4 < y-offset < n["y"]+n["h"]+size_pt+3 for n in nodes):
+                        x = center
+                        break
         if head == "open" and ed["label"] == "?":
             inset = min(9, length / 2)
             x, y = tip[0] - ux * inset + abs(uy) * 4, tip[1] - uy * inset
