@@ -1585,7 +1585,7 @@ def _restore_scope(slide, materials):
     left=max([0]+[pos for pos in separators if pos<=start])
     right=min([len(text)]+[pos for pos in separators if pos>=end])
     omitted=text[left:start]+" "+text[end:right]
-    if not re.search(r"\b(?:no|never|not|without|neither|only|except|may|might|unless|insufficient|unlikely|inconclusive|exploratory|unrelated)\b|n’t\b|n't\b|未|无|不|非|可能|仅限|尚缺|无法|探索性",omitted,re.I):
+    if not re.search(r"\b(?:no|never|not|without|neither|only|except|may|might|unless|insufficient|unlikely|inconclusive|exploratory|unrelated|restricted|limited|among|excluding|subgroup|preliminary|potentially|uncertain|cannot)\b|n’t\b|n't\b|未|无|不|非|可能|仅|只在|限于|局限|亚组|初步|尚缺|无法|探索性",omitted,re.I):
         return
     restored=text[left:right].strip()
     if not restored or restored==quote:

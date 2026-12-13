@@ -707,7 +707,7 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
     if compact:
         upper += 9
     wired = route and any(r.get("from_port") for r in relations)
-    gap = (44 if wired else 18) if route else (15 if compact else 25)
+    gap = (44 if wired else 18) if route else (9 if columns >= 5 else 15 if compact or columns == 4 else 25)
     width = (x1 - x0 - gap * (columns - 1)) / max(1, columns)
     if width <= 12:
         raise InputIssue("constraint_conflict", "指定画布无法容纳全部步骤。")
@@ -748,7 +748,7 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
     for rank in range(columns):
         group = [e for e in entities if ranks[e["id"]] == rank]
         group.sort(key=lambda e: e["id"] not in upper_ids)
-        plans = [engine.fit(e["label"], typ["entity"] * size_scale, width - 12, y1 - y0,
+        plans = [engine.fit(e["label"], typ["entity"] * size_scale, width - (4 if not route and columns>=5 else 12), y1 - y0,
                             min_pt=typ["min_pt"]) for e in group]
         measures = {}
         for entity in group:
@@ -855,3 +855,5 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         e["pts"] = [[round(x, 2), round(y, 2)] for x, y in pts]
     return {"nodes": list(nodes.values()), "edges": edges, "bands": [],
             "overflow": {"height": max(0, needed - (y1 - y0))}, "needed_height": needed}
+
+

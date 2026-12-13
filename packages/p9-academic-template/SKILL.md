@@ -63,3 +63,5 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 ### 成稿核查
 
 查看 template_report 中逐页的 requested_layout_used、required_placeholders_inherited 和 release_issues。缺少指定版式或必需槽位时保留回退稿并标为部分完成。原生 PDF 检查重叠、页外文字和孤行标点。font_check 列出主题拉丁字体、Windows 字体注册表匹配和 PDF 页面实际字体。两处都未发现请求字体时报告可能的替代。页面级匹配不能证明每个字形使用了所请求的字体，请逐页复核中英混排、上下标和特殊符号。
+
+导出后核对相同段落实际出现次数。两处重复标题只读回一次时，检查是否有文字框被裁切或隐藏。

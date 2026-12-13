@@ -142,7 +142,7 @@ def compile_edits(brief, pages):
 
 
 _QUANTITY = re.compile(r"[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:%|‰|个百分点|分钟|小时|毫秒|秒|天|周|月|年|名|人|个|倍|次|万|亿|克|千克|米|厘米|毫米|[a-zA-Zμ°]+(?:/[a-zA-Zμ]+)?))?")
-_NEGATION = re.compile(r"不|未|无|没有|否认|\b(?:not|never|no|without|cannot)\b", re.I)
+_NEGATION = re.compile(r"不|未|无|没有|否认|n['’]t\b|\b(?:not|never|no|without|cannot)\b", re.I)
 
 
 def check_rewrite(before, after):
@@ -157,6 +157,28 @@ def check_rewrite(before, after):
         return (False,len(_NEGATION.findall(text)))
     if negations(before) != negations(after):
         return "negation_changed"
+    # Counting negations globally misses reassignments across adjacent findings.
+    def clause_polarity(text):
+        return [negations(piece)[1] for piece in re.split(r"[。！？；;!?]|(?<!\d)\.(?=\s|$)",text) if piece.strip()]
+    old_flags,new_flags=clause_polarity(before),clause_polarity(after)
+    if len(old_flags)==len(new_flags) and old_flags!=new_flags:
+        return "negation_changed"
+    def signed_association(text):
+        return [m.lastindex for m in re.finditer(
+            r"(正(?:向)?相关|\bpositive(?:ly)?\s+(?:correlat|associat))|"
+            r"(负(?:向)?相关|\bnegative(?:ly)?\s+(?:correlat|associat))",text,re.I)]
+    if signed_association(before)!=signed_association(after):
+        return "comparison_direction_changed"
+    # Check explicit subject/object swaps even when the same verb and counts survive.
+    def pairs(text):
+        return {(m[1].casefold(),m[2].casefold()) for m in re.finditer(
+            r"([A-Za-z][\w-]*?|[\u3400-\u9fff]{1,10})\s*"
+            r"(?:高于|低于|大于|小于|导致|引起|造成|>|<|≥|≤|"
+            r"\b(?:causes?|caused|leads? to|led to|(?:is |was )?(?:higher|lower|greater|less) than)\b)"
+            r"\s*([\w-]+)",text,re.I)}
+    original=pairs(before)
+    if any(a!=b and (b,a) in original and (a,b) not in original for a,b in pairs(after)):
+        return "comparison_direction_changed"
     def quantities(text):
         return [re.sub(r"\s+", "", value) for value in _QUANTITY.findall(text)]
     if quantities(before) != quantities(after):
@@ -549,12 +571,19 @@ def verify_pdf(native, pdf_path):
         for pos, (page, rendered) in enumerate(zip(native.slides, pdf), 1):
             text = canonical(rendered.get_text())
             missing = []
+            required_counts = {}
             for name, cell, frame in pptxout.native_text_frames(page.shapes):
                 for paragraph in frame.paragraphs:
                     if paragraph._p.xpath("./a:fld"):
                         continue  # PowerPoint refreshes cached slide numbers and dates.
-                    if canonical(paragraph.text) not in text:
-                        missing.append(dict(shape=name, cell=cell, text=paragraph.text))
+                    expected=canonical(paragraph.text)
+                    if not expected:
+                        continue
+                    required_counts[expected]=required_counts.get(expected,0)+1
+                    rendered_count=text.count(expected)
+                    if rendered_count<required_counts[expected]:
+                        missing.append(dict(shape=name,cell=cell,text=paragraph.text,
+                                            expected_occurrence=required_counts[expected],rendered_count=rendered_count))
             punctuation = [line.strip() for line in rendered.get_text().splitlines()
                            if re.fullmatch(r"[，。！？；、]+", line.strip())]
             spans = [s for b in rendered.get_text("dict",flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]

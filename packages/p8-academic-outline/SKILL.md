@@ -80,3 +80,5 @@ python src/pacing.py /app/output/outline.json
 核对 result.json 的 uncertainty 和每页的 evidence。主张与引文不完全一致时，展示引文，尤其要保留否定、比较对象、单位和范围。显式的“本研究：既往综述……”归属矛盾另见 source_review.json。请人工检查隐含转述、跨句和跨文献归属。
 
 PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF 提取区域中位图有效分辨率低于 72 DPI 时，保留待复核稿，检查 no_matching_source_graphic、unit_conflict 和 low_resolution_source。72 DPI 是内部提示线，不代表出版质量标准。source_images 的 pixels、bbox 和 effective_dpi 分别记录源像素、原文显示框与有效分辨率，输出栅格化 DPI 不能替代源分辨率。纯文本材料仅作引文的图号不强制配图，可在指定幻灯片设置 require_figure 为 true。
+
+检查主讲及备答引文前后的否定、时段、亚组和初步结论。对可定位的截断引文恢复原句，再重新核对排练时长。
