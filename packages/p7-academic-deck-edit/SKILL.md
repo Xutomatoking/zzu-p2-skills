@@ -5,11 +5,13 @@ description: 在收到现有学术 PPTX 和逐页修改要求时使用。按原�
 
 # 学术幻灯片增量编辑
 
-读取 `case.json` 的 `constraints.source_deck`、证据材料和 `task.md`。使用 python-pptx 的 `slide.slide_id` 定位原页，读取形状名称和原文字。即使页面移动，后续指令仍按同一 ID 定位。
+输入目录可只放一份 PPTX 和 `task.md`，例如“把第2页的‘实验样本共120人’缩短为‘120人’，加粗第3页的‘86%’。”使用原页码和引号内的完整匹配文字。多份原稿请在 `case.json` 的 `constraints.source_deck` 中指定文件。没有独立论文时，引文只证明原稿内容，不能证明原始研究结果。
+
+自动解析支持按页缩写、加粗。遇到复杂任务，先读工作目录的 `original_pages.json`，按原页 ID、形状名及表格坐标填写编辑工单。即使页面移动，后续指令仍按同一 ID 定位。缩写会比对所在段落的阿拉伯数字、常见单位与否定词，冲突时保留该处原文，返回 `partial` 并登记 `edit_log.rejected`。这项检查不验证全部语义，仍需核对主语和比较方向。
 
 在 `case.edits` 或传给 `--cim` 的 JSON 的 `edits` 数组中按顺序写操作。缩短标题用 `shorten`，更换图号用 `replace_figure`，两者均提供原 `text`、`replacement` 和 `slide_id`。局部加粗用 `emphasis` 和原文字。若文字在多处出现，增加 `shape` 指定形状名称。整组调序用 `reorder` 和包含全部原页 ID 的 `order`。示例见 [编辑工单](examples/case.json)。
 
-要更新图片本身，请在 `replace_figure` 中提供输入目录内的 `image` 相对路径，用 `picture_shape` 或 `picture_id` 唯一定位原图。下例只换图，也可同时填写原图号 `text` 和新图号 `replacement` 来更新正文。目标图片在原图框中沿用原裁剪、位置和层级；同页或其他页复用同一旧图的对象保留原媒体。外链图及含备用图层的对象会报告定位冲突。
+要更新图片本身，请在 `replace_figure` 中提供输入目录内的 `image` 相对路径，用 `picture_shape` 或 `picture_id` 唯一定位原图。下例只换图，也可同时填写原图号 `text` 和新图号 `replacement` 来更新正文。默认清除旧裁剪，按新图像素比例在原图框内居中完整显示，保留层级。仅在用户明确要求保留旧裁剪时添加布尔字段 preserve_crop_confirmed=true，此时必须人工确认轴、数值和图例没有被裁掉；同页或其他页复用同一旧图的对象保留原媒体。外链图及含备用图层的对象会报告定位冲突。
 
 组合图形里的文字按子形状名称定位。编辑原生表格时，`shape` 填表格名称；同一表格内有相同文字时，加上 `"cell":[行号,列号]`，从 1 起算。合并单元格使用左上角坐标。
 
@@ -35,3 +37,28 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 |---|---|
 | `partial` · `missing_input:starting_deck` | 当前输出为基础幻灯片。提供原稿，并核对 `constraints.source_deck`。 |
 | `failed` · `no_readable_material` | 输入目录缺少可引用的正文或数据行。检查文件内容及文字层。 |
+
+## 混合调序与原稿核对
+
+可直接写“把第4页移到第2页之前，交换第1页和第3页，加粗第2页的‘观察期’”。英文支持 “Move slide 4 before slide 2” 和 “Swap slides 1 and 3”。所有页码都指原始顺序，移动按出现顺序执行。只写“移动到第2页”可能有歧义，请明确写前或后。复杂、否定或省略对象的工单按结构化操作处理。请逐条对照原要求与 `edit_log.operations`，自动语法不能识别全部指令。
+
+缩写还核对常见升降词、大小关系与不等号。例如把“海面温度由17°C升至21°C”缩成“17°C降至21°C”会留下 `comparison_direction_changed`，全部指令被拒时完整保留原稿字节。原生 PDF 逐段对照静态文本，核对 `export_checks.pdf.native_text_audit[].missing`。含动态字段段落跳过，需要另看页码和日期。文字抽取不能证明遮挡、颜色和间距均合格。
+
+
+## 数字、表格与图表回读
+
+逐页打开 `slide_evidence.json`。没有手写引文时，短标题下优先选择含数据或完整句子的正文作为主张。`objects` 逐段列出成稿形状 ID、表格坐标、`original` 原页及原形状、`source_span` 原稿文字定位和 `paper` 独立材料中能逐字核对的片段。存在论文时原稿对象由 `original` 标识，原稿不冒充论文。每项 `quantities` 的 `start/end` 是成稿段内范围，`paper` 或 `source_span` 内的 `char_start/char_end` 是引文块范围，均从 0 起算、右端不含。单纯字符串命中不保证语义相同。缺少独立来源时仍需核对论文。
+
+图片记录媒体摘要，换图另有 `replacement`。普通原生图表记录图表 XML 和嵌入工作簿摘要，`series[].points` 按原缓存索引对应类别和值。纯数字表格字段采用该行首列作为候选类别。只有类别和值出现在独立材料同一分句且数值唯一、命中唯一时，才将该片段附给该点。图表缓存、坐标轴单位与原始工作簿公式仍需核对，外部链接和多级分类不保证解析。缺失、歧义及未命中的对象不得当作已核实。
+
+## 按独立记录修订分类图
+
+在工作目录的 original_pages.json 查 charts、系列、类别和原值。把以下操作放入 case.json 的 edits 数组，另在 materials 列出的独立记录中提供“中游午间温度17.75°C。”这样的单值原句。以下为虚构示例。
+
+```json
+{"op":"chart_point","slide_id":256,"shape":"测温","series":"午间温度","category":"中游","before":17,"value":17.75,"table":{"shape":"温度表","cell":[3,3]}}
+```
+
+仅支持单张 Sheet1、纵向连续引用、共享字符串标签、无公式的内嵌 XLSX 分类图。改值前核对系列、类别、缓存及原单元格。可选 table 指向同页表格，行首必须等于类别，首行列名需唯一匹配系列前缀，旧值必须一致，且为单段数字。未指定的表格、其他正文和备注不会自动更新。请逐项检查重复引用、单位与语义。遇到无设置的空图例节点时将图例放到底部以防遮挡。用 edit_log.chart_updates 检查来源、单元格、工作簿摘要及图例调整，回读 PDF 标签。不同单位换算、公式、透视图及固定标签请另行处理。
+
+调序时可在 reorder 操作中明确加上 `"update_references":true`。脚本按原始页号到最终页号一次更新正文、表格及演讲备注中的“见第5页”“回到第3页”“与第5页相比”等中文数字页码导航，记录在 edit_log.page_references。当前支持阿拉伯数字，依赖上下文判断。标有论文、文献、附录等来源的句子跳过。动态域、无提示词或指代含混的引用需人工复核。默认保留原页码。

@@ -65,9 +65,15 @@ def write_deck(deck: dict, out_path: str, png_dir: str | None = None,
                template: str | None = None) -> dict:
     """deck = {canvas:{w,h}, slides:[{title, items, notes, boxes}]}"""
     prs = _open_template(template, deck)
+    # Retain layouts, masters and theme, not the template's example slides.
+    samples = len(prs.slides)
+    for el in list(prs.slides._sldIdLst):
+        prs.part.drop_rel(el.rId)
+        prs.slides._sldIdLst.remove(el)
     blank = _blank_layout(prs)
     report = {"slides": 0, "text_shapes": 0, "pictures": 0, "notes_chars": 0,
-              "template": template, "slide_size_pt": [round(prs.slide_width / 12700, 1),
+              "template": template, "removed_samples": samples,
+              "slide_size_pt": [round(prs.slide_width / 12700, 1),
                                                      round(prs.slide_height / 12700, 1)]}
     for spec in deck["slides"]:
         slide = prs.slides.add_slide(blank)
@@ -336,8 +342,12 @@ def slide_hash(slide):
         digest.update(f"{rel.rId}:{rel.reltype}\0".encode())
         if rel.is_external:
             digest.update(rel.target_ref.encode())
-        elif rel.reltype == RT.IMAGE:
+        elif rel.reltype in (RT.IMAGE, RT.CHART):
             digest.update(hashlib.sha256(rel.target_part.blob).digest())
+            if rel.reltype == RT.CHART:
+                for r in sorted(rel.target_part.rels.values(), key=lambda r: r.rId):
+                    if not r.is_external and r.reltype == RT.PACKAGE:
+                        digest.update(hashlib.sha256(r.target_part.blob).digest())
     return digest.hexdigest()
 
 
@@ -377,6 +387,11 @@ def _edit_text(slide, edit):
         raise InputIssue("constraint_conflict", "目标文字必须在指定幻灯片中唯一匹配。")
     para, start = matches[0]
     end = start + len(old)
+    if edit["op"] == "shorten":
+        from .native_tasks import check_rewrite
+        reason = check_rewrite(para.text, para.text[:start] + edit["replacement"] + para.text[end:])
+        if reason:
+            return reason
     offset = 0
     for run in para.runs:
         text = run.text
@@ -462,10 +477,25 @@ def _replace_picture(slide, edit, asset_dir):
         part, new_id = slide.part.get_or_add_image_part(str(path))
     except (KeyError, ValueError, OSError) as exc:
         raise InputIssue("parse_error:image", "无法读取替换图片的格式。") from exc
+    old_bounds = _bounds(shape)
+    old_crop = [shape.crop_left,shape.crop_top,shape.crop_right,shape.crop_bottom]
+    confirmed = edit.get("preserve_crop_confirmed") is True
+    if not confirmed:
+        x,y,w,h = shape.left,shape.top,shape.width,shape.height
+        iw,ih = part.image.size
+        if not w or not h or not iw or not ih:
+            raise InputIssue("constraint_conflict","原图框或新图缺少尺寸。")
+        scale = min(w/iw,h/ih)
+        pw,ph = round(iw*scale),round(ih*scale)
+        shape.left,shape.top = x+(w-pw)//2,y+(h-ph)//2
+        shape.width,shape.height = pw,ph
+        shape.crop_left = shape.crop_right = shape.crop_top = shape.crop_bottom = 0
     blip.rEmbed = new_id
     if old_id != new_id and not any(old_id in node.attrib.values() for node in slide._element.iter()):
         slide.part.drop_rel(old_id)
     return {"slide_id": slide.slide_id, "shape_id": shape.shape_id, "shape": shape.name,
+            "previous_bounds_pt": old_bounds, "previous_crop": old_crop, "bounds_pt": _bounds(shape),
+            "fit": "confirmed_crop" if confirmed else "contain",
             "image": relpath, "old_rId": old_id, "new_rId": new_id, "before_sha256": before,
             "after_sha256": hashlib.sha256(part.blob).hexdigest()}
 
@@ -477,6 +507,7 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None):
     before = {sid: slide_hash(s) for sid, s in by_id.items()}
     touched = set()
     pictures = []
+    rejected, applied, points = [], [], []
     if not edits:
         raise InputIssue("missing_input:edits", "编辑现有幻灯片需要编辑指令。")
     for edit in edits:
@@ -489,6 +520,12 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None):
             elements = {el.id: el for el in ids}
             for sid in order:
                 ids.append(elements[sid])
+        elif op == "chart_point":
+            from .native_frames import change_point, require
+            sid = edit["slide_id"]
+            require(sid in by_id and "source" in edit, "图表修订需提供原页和来源。")
+            points.append(change_point(by_id[sid], edit))
+            touched.add(sid)
         elif op in ("shorten", "replace_figure", "emphasis"):
             if op == "shorten" and not 0 < len(edit["replacement"]) < len(edit["text"]):
                 raise InputIssue("constraint_conflict", "缩写操作需要更短的非空替换文字。")
@@ -498,13 +535,29 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None):
             if op == "replace_figure" and "image" in edit:
                 pictures.append(_replace_picture(by_id[sid], edit, asset_dir or Path(source).parent))
             if op != "replace_figure" or "text" in edit:
-                _edit_text(by_id[sid], edit)
+                reason = _edit_text(by_id[sid], edit)
+                if reason:
+                    rejected.append({"edit": edit, "reason": reason})
+                    continue
             touched.add(sid)
         else:
             raise InputIssue("constraint_conflict", "编辑指令包含不支持的操作。")
+        applied.append(edit)
     compositions = format_edits(prs, touched) if format_edits else {}
+    references = []
+    if any(e.get("update_references") is True and e["op"]=="reorder" for e in edits):
+        from .native_frames import renumber_references
+        references = renumber_references(prs, originals)
+        touched.update(r["slide_id"] for r in references)
     expected = {sid: slide_hash(s) for sid, s in by_id.items()}
-    prs.save(destination)
+    if rejected and not applied and isinstance(source, (str, Path)):
+        data = Path(source).read_bytes()
+        if isinstance(destination, (str, Path)):
+            Path(destination).write_bytes(data)
+        else:
+            destination.write(data)
+    else:
+        prs.save(destination)
     saved = Presentation(destination)
     if [s.slide_id for s in saved.slides] != [s.slide_id for s in prs.slides]:
         raise ValueError("saved slide order differs from the requested order")
@@ -518,8 +571,8 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None):
                      "composition": compositions.get(sid, "original")})
         if after != expected[sid] or (sid not in touched and after != before[sid]):
             raise ValueError(f"unexpected structural change on slide {sid}")
-    return saved, {"operations": edits, "slides": rows, "picture_replacements": pictures,
-                   "hash_scope": "Canonical slide/notes XML, direct relationship IDs and types, external targets and embedded image SHA-256"}
+    return saved, {"operations": applied, "rejected": rejected, "slides": rows, "picture_replacements": pictures, "chart_updates": points, "page_references": references,
+                   "hash_scope": "Canonical slide/notes XML, direct relationship IDs and types, external targets and embedded image, chart, workbook SHA-256"}
 
 
 def _theme(layout):
@@ -654,12 +707,14 @@ def adapt_template(source, destination, slides, layout_names, content):
         def rank(layout):
             types = [p.placeholder_format.type for p in layout.placeholders]
             bodies = sum(t in body_types for t in types)
+            if spec.get("kind") == "cover":
+                return (PH.CENTER_TITLE in types, PH.SUBTITLE in types, any(t in title_types for t in types))
             return (any(t in title_types for t in types), PH.PICTURE in types if image else True,
-                    bool(bodies), -abs(bodies - max(1, len(body))), PH.SUBTITLE not in types)
+                    bool(bodies), -abs(bodies - max(1, len(body)+len(spec.get("data_frames", [])))), PH.SUBTITLE not in types)
         layout = next((l for l in layouts if l.name == requested), None) or max(layouts, key=rank)
         slide = prs.slides.add_slide(layout)
-        row = {"slide": i + 1, "requested_layout": requested, "layout": layout.name,
-               "theme": _theme(layout), "composition": layout.name, "title": title,
+        row = {"slide": i + 1, "requested_layout": requested, "layout": layout.name, "role": spec.get("kind"),
+               "theme": _theme(layout), "composition": layout.name, "title": title, "claim": spec.get("claim"),
                "title_support": spec.get("title_support"),
                "filled": [], "skipped": [], "fallbacks": []}
         for idx, sample in template_footers.get(layout.part.partname, {}).items():
@@ -716,6 +771,9 @@ def adapt_template(source, destination, slides, layout_names, content):
                 slide.shapes.add_picture(image["src"], *map(_emu, (x+(width-pw)/2, y+(height-ph)/2, pw, ph)))
                 row["fallbacks"].append({"field": "image", "reason": "no_picture_placeholder",
                                          "bounds_pt": bounds})
+        if spec.get("data_frames"):
+            from .native_frames import transfer
+            transfer(spec, slide, bodies, body, row)
         if bodies and body:
             for j, slot in enumerate(bodies[:len(body)]):
                 # The last available slot holds the remaining paragraphs.
@@ -730,5 +788,7 @@ def adapt_template(source, destination, slides, layout_names, content):
                                        "reason": "no_matching_content"})
         write_notes(slide, spec["notes"], spec)
         report["slides"].append(row)
+    from .native_frames import restore_navigation
+    restore_navigation(prs,slides,report)
     prs.save(destination)
     return Presentation(destination), report

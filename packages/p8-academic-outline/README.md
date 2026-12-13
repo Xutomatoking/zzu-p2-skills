@@ -11,3 +11,7 @@ python src/reproduce.py --input /input --out /app/output --work /app/work
 输入目录包含 `case.json`、`task.md`、引用材料。输出包括 `deck.pptx`、`outline.json`、逐页证据、讲稿与自检。PDF 和逐页 PNG 由共享内核按页面坐标绘制。
 
 [示例命令](examples/README.md) · [输入字段](SKILL.md) · [A/B 实测](docs/ab.md)
+
+## 计时
+
+生成后执行 `python src/pacing.py /app/output/outline.json`，逐页按回车计时。将末行两个字段放入 constraints 再生成，详见 [排练与控时](SKILL.md)。未计时时只估算主张朗读与换页用时。

@@ -1,1 +1,2 @@
 https://github.com/Xutomatoking/zzu-p2-skills/tree/main/packages/p8-academic-outline
+SKILL.md

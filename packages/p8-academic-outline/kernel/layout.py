@@ -129,6 +129,18 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
                        max_w=float(lay.get("max_node_pt", 96)),
                        pad=pad, leading=float(typ.get("leading", 1.25)),
                        min_pt=float(typ["min_pt"]))
+    if profile.get("id") in ("p1","p3"):
+        for n in cim.get("numerics",[]):
+            node = nodes.get(n.get("entity"))
+            if node and n.get("unit") in ("fold","mL") and n.get("value"):
+                label = str(n["value"])+("-fold" if n["unit"]=="fold" else " mL")
+                if n.get("condition"):
+                    label += " ("+n["condition"]+")"
+                pt = float(typ["note"])
+                height = engine.line_height(pt,1.25)
+                node.setdefault("measurements",[]).append(dict(id=n["id"],s=label,size=pt,height=height))
+                node["w"] = max(node["w"],engine.width(label,pt)+2*pad[0])
+                node["h"] += height
     by_rank: dict[int, list[str]] = {}
     for e in entities:
         by_rank.setdefault(rank[e["id"]], []).append(e["id"])
@@ -168,6 +180,9 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     band_pad = gap_y + (9 if has_back else 0)
     if single_band:
         band_pad = 2 * gap_y
+
+    if profile.get('id')=='p1' and any(r.get('type')=='contains' for r in relations):
+        band_pad = max(band_pad,16)
 
     def row_heights(columns, zone):
         heights = []
@@ -218,14 +233,22 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         if best:
             _, by_rank, col_w, band_h, total_w, total_h = best
 
+    # Reuse spare height after folding dense ranks, keeping arrowheads away
+    # from the horizontal tracks that cross between compartment bands.
+    if profile.get("id") == "p3" and len(zones_present) > 1 and total_h < avail_h:
+        band_pad += min((avail_h-total_h)/len(zones_present), max(0,20-band_pad))
+        col_w, band_h, total_w, total_h = measure(by_rank)
     ranks = sorted(by_rank)
+    gutter = 0
+    if profile.get("id") == "p3" and len(relations) >= len(entities):
+        gutter = min(26, max(0, (avail_w-total_w)/2))
     if len(ranks) > 1 and total_w < avail_w:
-        gap_x += (avail_w - total_w) / (len(ranks) - 1)
-    col_x, cursor = {}, x0
+        gap_x += (avail_w - total_w - 2*gutter) / (len(ranks) - 1)
+    col_x, cursor = {}, x0 + gutter
     for r in ranks:
         col_x[r] = cursor
         cursor += col_w[r] + gap_x
-    usable_w = cursor - gap_x
+    usable_w = cursor - gap_x + gutter
     y_band = y0
     bands = []
     for z in zones_present:
@@ -262,6 +285,8 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
                            nodes[i]["x"] + nodes[i]["w"], nodes[i]["y"] + nodes[i]["h"]]
 
     edges = route_all(relations, nodes, rank, profile, bounds=(x0, y0, x1, y1))
+    if profile.get("id") == "p3":
+        _separate_routes(edges, relations, nodes, (x0, y0, x1, y1))
     return {"nodes": list(nodes.values()), "edges": edges, "bands": bands,
             "rank": rank, "area": [x0, y0, x1, y1],
             "needed_height": round(total_h, 2),
@@ -331,10 +356,10 @@ def route_all(relations: list[dict], nodes: dict, rank: dict, profile: dict,
         if r.get("direction") == "undetermined":
             head = "none"
         dash = DASH.get(r.get("type"))
-        if r.get("confidence") == "verified":
+        if r.get("confidence") == "verified" and r.get("type")!="translocates":
             dash = None
         elif r.get("confidence") == "inferred":
-            head, dash = "open", [3, 2]
+            head, dash = ("none" if r.get("direction")=="undetermined" else "open"), [3, 2]
         pair = (s, d)
         lane = pair_count.get(pair, 0)
         pair_count[pair] = lane + 1
@@ -372,12 +397,164 @@ def route_all(relations: list[dict], nodes: dict, rank: dict, profile: dict,
             else:
                 pts = [[sx, sn["y"]], [sx, my], [ex, my], [ex, dn["y"] + dn["h"]]]
             label_pos = [(sx + ex) / 2, my]
+        if profile.get("id")=="p1" and r.get("type")=="contains" and sn["x"]<dn["x"]:
+            # Avoid overlaying a sequence arrow or cutting through an intermediate child.
+            between = [n for n in nodes.values() if sn["x"]<n["x"]<dn["x"]]
+            if between:
+                top = min(n["y"] for n in [sn,dn,*between])-6
+                sx = sn["x"]+sn["w"]/2
+                ex = dn["x"]+dn["w"]/2
+                if bounds is None or top>=bounds[1]:
+                    pts = [[sx,sn["y"]],[sx,top],[ex,top],[ex,dn["y"]]]
         edges.append({"id": "e_%s" % r["id"], "cim": r["id"], "type": r.get("type"),
                       "pts": [[round(x, 2), round(y, 2)] for x, y in pts],
                       "head": head, "dash": dash,
                       "label": _edge_label(r),
                       "label_pos": [round(v, 2) for v in label_pos]})
     return edges
+
+
+def _through_box(seg, box, margin=0):
+    x, y, u, v = seg
+    a, b, c, d = box
+    return (min(x, u) < c + margin and max(x, u) > a - margin
+            and min(y, v) < d + margin and max(y, v) > b - margin)
+
+
+def _near_parallel(p, q):
+    for axis in (0, 1):
+        if p[axis] == p[axis+2] and q[axis] == q[axis+2] and abs(p[axis]-q[axis]) < 3:
+            a, b = sorted(p[1-axis::2])
+            c, d = sorted(q[1-axis::2])
+            return min(b, d) - max(a, c) > 1
+    return False
+
+
+def _bend_collision(s,t):
+    # Two different bends sharing a coordinate look like one straight crossing.
+    return any((x-u)**2 + (y-v)**2 < 16 for x,y in (s[:2],s[2:]) for u,v in (t[:2],t[2:]))
+
+
+def _separate_routes(edges, relations, nodes, bounds):
+    """Choose orthogonal candidates with free ports and clear node interiors."""
+    links = {r["id"]: r for r in relations}
+    occupied, ports = [], []
+    left, top, right, bottom = bounds
+
+    def ends(edge):
+        link = links[edge["cim"]]
+        return nodes[link["src"]]["box"], nodes[link["dst"]]["box"]
+
+    def candidates(box):
+        x, y, u, v = box
+        cx, cy = (x+u)/2, (y+v)/2
+        for delta in (0, -8, 8):
+            for a, b, dx, dy in ((x, cy+delta, -1, 0), (u, cy+delta, 1, 0),
+                                 (cx+delta, y, 0, -1), (cx+delta, v, 0, 1)):
+                if delta and (dx and v-y < 22 or dy and u-x < 22):
+                    continue
+                if not (left <= a+6*dx <= right and top <= b+6*dy <= bottom):
+                    continue
+                yield (a, b), (dx, dy), sum((a-i)**2+(b-j)**2 < 49 for i,j in ports)*50000 + abs(delta)
+
+    def paths(a, b, p, q):
+        x, y = a
+        u, v = b
+        if x == u or y == v:
+            yield [a, b]
+        if p[0] != 0 and q[1] != 0:
+            yield [a, (u, y), b]
+        elif p[1] != 0 and q[0] != 0:
+            yield [a, (x, v), b]
+        elif p[0] and v != y:
+            for k in ((x+u)/2, (x+u)/2-10, (x+u)/2+10, x+9*p[0], u+9*q[0], left+3, right-3, left+10, right-10):
+                if left <= k <= right:
+                    yield [a, (k,y), (k,v), b]
+        elif p[1] and u != x:
+            for k in ((y+v)/2, y+9*p[1], v+9*q[1], top+3, bottom-3, top+10, bottom-10):
+                if top <= k <= bottom:
+                    yield [a, (x,k), (u,k), b]
+
+        if p[0] and q[0]:
+            m, n = x+10*p[0], u+10*q[0]
+            if left <= m <= right and left <= n <= right and m != n:
+                for k in (top+3,bottom-3,(y+v)/2):
+                    if abs(k-y)>5 and abs(k-v)>5:
+                        yield [a,(m,y),(m,k),(n,k),(n,v),b]
+
+        if p[0] and q[1]:
+            for m in (left+4,right-4):
+                for n in (top+4,bottom-4):
+                    yield [a,(m,y),(m,n),(u,n),b]
+        if p[1] and q[0]:
+            for m in (left+4,right-4):
+                for n in (top+4,bottom-4):
+                    yield [a,(x,n),(m,n),(m,v),b]
+
+    def aligned(a, b, d):
+        return (b[0]-a[0])*d[0]+(b[1]-a[1])*d[1] >= 5.5
+
+    def route(edge):
+
+        source, target = ends(edge)
+        best, choice = float("inf"), edge["pts"]
+        for a, p, cost in candidates(source):
+            for b, q, penalty in candidates(target):
+                if cost + penalty >= best:
+                    continue
+                for path in paths(a,b,p,q):
+                    if not aligned(a,path[1],p) or not aligned(b,path[-2],q):
+                        continue
+                    segs = [s+t for s,t in zip(path,path[1:])]
+                    score = cost + penalty + 13*len(segs)
+                    score += sum(abs(x-u)+abs(y-v) for x,y,u,v in segs)
+                    if score >= best or any(_through_box(s,n["box"],-0.01) for n in nodes.values() for s in segs):
+                        continue
+                    score += sum(14000 if _near_parallel(s,t) or _bend_collision(s,t) else 600 if _intersect(s,t) else 0
+                                 for s in segs for t in occupied)
+                    if score < best:
+                        best, choice = score, path
+        edge["pts"] = [[round(x,2),round(y,2)] for x,y in choice]
+        edge["label_pos"] = _mid(edge["pts"])
+        edge["routed"] = True
+        occupied.extend(_segments(edge))
+        ports.extend((edge["pts"][0], edge["pts"][-1]))
+
+    def quality():
+        qa = geometry_qa({"nodes":list(nodes.values()),"edges":edges}, (right,bottom), 0)
+        return (len(qa["overlaps"]), qa["edge_crossings"],
+                sum(abs(x-u)+abs(y-v)+13 for e in edges for x,y,u,v in _segments(e)))
+
+    ordered = sorted(edges, key=lambda e: sum(abs(a-b) for a,b in zip(*ends(e))))
+    for edge in ordered:
+        route(edge)
+    best = quality()
+    if best[:2] != (0,0):
+        saved = [e.copy() for e in edges]
+        for order in (reversed(ordered), edges, reversed(edges)):
+            occupied, ports = [], []
+            for edge in order:
+                route(edge)
+            score = quality()
+            if score < best:
+                best, saved = score, [e.copy() for e in edges]
+            if best[:2] == (0,0):
+                break
+        for edge, prior in zip(edges, saved):
+            edge.update(prior)
+    # Re-open the ports of each edge while all other tracks remain fixed.
+    for edge in reversed(ordered):
+        if best[:2] == (0,0):
+            break
+        occupied = [s for e in edges if e is not edge for s in _segments(e)]
+        ports = [p for e in edges if e is not edge for p in (e["pts"][0], e["pts"][-1])]
+        old = edge.copy()
+        route(edge)
+        score = quality()
+        if score < best:
+            best = score
+        else:
+            edge.update(old)
 
 
 def _route_feedback(sn: dict, dn: dict, offset: float, base_override: float | None = None) -> list:
@@ -426,6 +603,24 @@ def geometry_qa(panel: dict, canvas: tuple, margins: float) -> dict:
                  or n["box"][2] > canvas[0] + 0.5 or n["box"][3] > canvas[1] + 0.5]
     overflow = [n["id"] for n in nodes if n.get("overflow")]
     crossings = _count_crossings(panel["edges"])
+    ports, tracks = [], []
+    for e in panel["edges"]:
+        if not e.get("routed"):
+            continue
+        for n in nodes:
+            if any(_through_box(s, n["box"], -0.05) for s in _segments(e)):
+                overlaps.append({"a": e["id"], "b": n["id"], "kind": "edge_through_node"})
+        for x,y in (e["pts"][0], e["pts"][-1]):
+            for key,u,v in ports:
+                if (x-u)**2 + (y-v)**2 < 49:
+                    overlaps.append({"a": e["id"], "b": key, "kind": "crowded_ports"})
+            ports.append((e["id"],x,y))
+        for key,t in tracks:
+            if any(_near_parallel(s,t) for s in _segments(e)):
+                overlaps.append({"a": e["id"], "b": key, "kind": "overlapping_routes"})
+            elif any(_bend_collision(s,t) for s in _segments(e)):
+                overlaps.append({"a": e["id"], "b": key, "kind": "ambiguous_bends"})
+        tracks.extend((e["id"],s) for s in _segments(e))
     min_pt = min([n["size"] for n in nodes] or [0])
     outside = []
     for band in panel.get("bands", []):

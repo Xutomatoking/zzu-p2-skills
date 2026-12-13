@@ -71,6 +71,42 @@ def _graphic(page, caption, kind, captions):
     return clip & page.rect
 
 
+def unit_conflicts(src, refs):
+    """Only compare a unique concentration on each side of an explicit reference."""
+    dose = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(mM|[µμu]M|nM|pM|M)\b")
+    def amounts(block):
+        return {(v,u.replace("μ","µ").replace("u","µ")) for v,u in dose.findall(block["text"])}
+    def record(block):
+        return dict(locator=block["locator"],quote=block["text"])
+    for key in refs:
+        linked = [b for b in src["blocks"] if key in [_key(m) for m in REFERENCE.finditer(b["text"])]]
+        for cap in linked:
+            if not CAPTION.match(cap["text"]) or len(amounts(cap))!=1:
+                continue
+            for body in linked:
+                if CAPTION.match(body["text"]) or len(amounts(body))!=1:
+                    continue
+                c,u=next(iter(amounts(cap)))
+                b,v=next(iter(amounts(body)))
+                if float(c)==float(b) and u!=v:
+                    yield dict(reason="unit_conflict",reference="".join(key),body=record(body),caption=record(cap))
+
+
+def source_images(page,clip):
+    rows=[]
+    for im in page.get_image_info():
+        bbox=fitz.Rect(im["bbox"])
+        if bbox.is_empty or not bbox.intersects(clip):
+            continue
+        a,b,c,d,_,_=im["transform"]
+        width,height=(a*a+b*b)**.5,(c*c+d*d)**.5
+        if min(width,height)<=0:
+            continue
+        rows.append(dict(pixels=[im["width"],im["height"]],bbox=list(bbox),
+                         effective_dpi=round(72*min(im["width"]/width,im["height"]/height),2)))
+    return rows
+
+
 class PaperFigures:
     def __init__(self, materials, input_dir, work_dir, out_dir):
         self.blocks = {b["locator"]: (src, b) for src in materials["sources"] for b in src["blocks"]}
@@ -93,7 +129,15 @@ class PaperFigures:
         if not refs and not dense:
             return None
         slide.pop("figure", None)
-        slide["figure_issue"] = "no_matching_source_graphic"
+        problems=list(unit_conflicts(src,refs))
+        if problems:
+            slide.setdefault("evidence_issues",[]).extend(problems)
+        # In a text-only outline a citation does not itself request an image.
+        required = refs and (src.get("kind")=="pdf" or slide.get("kind")=="figure" or
+                             slide.get("require_figure") or problems or any(
+                             (m:=CAPTION.match(b["text"])) and _key(m) in refs for b in src["blocks"]))
+        if required:
+            slide["figure_issue"] = "no_matching_source_graphic"
         if src.get("kind") != "pdf":
             return None
         if not refs:
@@ -116,7 +160,9 @@ class PaperFigures:
                     self.cache[cached] = None
             figure = self.cache[cached]
             if figure:
-                slide.pop("figure_issue")
+                slide.pop("figure_issue",None)
+                if any(im["effective_dpi"]<72 for im in figure.get("source_images",[])):
+                    slide["figure_issue"]="low_resolution_source"
                 slide["figure"] = {k: v for k, v in figure.items() if k != "src"}
                 return figure
         return None
@@ -140,5 +186,5 @@ class PaperFigures:
             pix.save(path)
             return dict(src=str(path.resolve()), path=os.path.relpath(path, self.out).replace(os.sep, "/"),
                         source=src["path"], page=block["page"], caption=block["text"],
-                        locator=block["locator"], clip=list(clip), dpi=DPI,
+                        locator=block["locator"], clip=list(clip), dpi=DPI, source_images=source_images(page,clip),
                         width=pix.width, height=pix.height)

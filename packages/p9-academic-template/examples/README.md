@@ -1,6 +1,6 @@
 # 学术幻灯片模板适配示例
 
-示例模板为 4∶3，标题使用 Georgia，正文使用 Arial。两页使用 Research finding，末页 Discussion 只有标题占位符，正文需回退。 所有材料均为自建示例。
+示例模板为 4∶3，标题使用 Georgia，正文使用 Arial。两页使用 Research finding，末页 Discussion 使用带标题和两个正文占位符的版式。 所有材料均为自建示例。
 
 在包根目录执行以下命令。
 

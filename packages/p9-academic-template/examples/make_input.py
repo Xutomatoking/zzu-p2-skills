@@ -31,7 +31,7 @@ def generate(directory):
         target = constraints["source_deck"]
     else:
         prs.slide_layouts[1].name = "Research finding"
-        prs.slide_layouts[5].name = "Discussion"
+        prs.slide_layouts[3].name = "Discussion"
         part = prs.slide_master.part.part_related_by(RT.THEME)
         theme = etree.fromstring(part.blob)
         ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}

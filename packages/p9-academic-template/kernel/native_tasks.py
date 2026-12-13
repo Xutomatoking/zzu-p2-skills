@@ -1,0 +1,747 @@
+"""Resolve ordinary PowerPoint inputs and compile narrowly scoped native edits."""
+import hashlib
+import re
+import unicodedata
+from pathlib import Path
+
+from . import pptxout
+from .reliability import InputIssue
+from .util import sha256_file
+
+_DIGITS = "零一二三四五六七八九十"
+_NUMBER = r"(?:\d+|[一二三四五六七八九十])"
+
+
+def _number(value):
+    return int(value) if value.isdecimal() else _DIGITS.index(value)
+
+
+def resolve(folder, constraints, mode, brief):
+    key = "source_deck" if mode == "edit" else "template"
+    allowed = {".pptx"} if mode == "edit" else {".pptx", ".potx"}
+    if mode == "template":
+        decks = [p.name for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in allowed
+                 and not p.name.startswith("~$")]
+        if len(decks) == 2:
+            for field, pattern in (("source_deck", r"原稿|初稿|starting|original|source[_ -]?deck"),
+                                   ("template", r"模板|template|\.potx$")):
+                choices = [name for name in decks if re.search(pattern, name, re.I)
+                           and name not in (constraints.get("source_deck"), constraints.get("template"))]
+                if len(choices) == 1 and not constraints.get(field):
+                    constraints[field] = choices[0]
+            if constraints.get("source_deck") in decks and not constraints.get("template"):
+                constraints["template"] = next(n for n in decks if n != constraints["source_deck"])
+            if constraints.get("template") in decks and not constraints.get("source_deck") and re.search(
+                    r"原稿|换模板|套版|原页|原有|adapt|migrate|retemplate", brief, re.I):
+                other = next(n for n in decks if n != constraints["template"])
+                if other.lower().endswith(".pptx"):
+                    constraints["source_deck"] = other
+        if constraints.get("source_deck") and constraints.get("template") and (
+                Path(folder) / constraints["source_deck"]).resolve() == (Path(folder) / constraints["template"]).resolve():
+            raise InputIssue("constraint_conflict", "原稿与目标模板必须是不同文件。")
+    if not constraints.get(key):
+        files = sorted(p.name for p in Path(folder).iterdir() if p.is_file()
+                       and p.suffix.lower() in allowed and not p.name.startswith("~$")
+                       and (mode != "template" or p.name != constraints.get("source_deck")))
+        named = [f for f in files if f in brief]
+        if len(named) == 1:
+            files = named
+        if len(files) > 1:
+            raise InputIssue("constraint_conflict", f"请用 constraints.{key} 指定文件。", candidates=files)
+        if files:
+            constraints[key] = files[0]
+    if mode == "template" and constraints.get("source_deck") and not constraints.get("template"):
+        raise InputIssue("missing_input:template", "换模板需要原稿和目标模板两份独立文件。")
+    if mode == "template" and not constraints.get("slide_count"):
+        for size in re.finditer(rf"({_NUMBER})\s*(?:页|张|[- ]?slides?\b)", brief, re.I):
+            if not re.search(r"第\s*$", brief[:size.start()]):
+                constraints["slide_count"] = _number(size[1])
+                break
+
+
+def index_original(source, materials):
+    """Use original content only when the user provided no independent text."""
+    prs = pptxout._read_presentation(source)
+    pages, blocks = [], []
+    for pos, slide in enumerate(prs.slides, 1):
+        fields = []
+        for name, cell, frame in pptxout.native_text_frames(slide.shapes):
+            if frame.text.strip():
+                idx = len(fields) + 1
+                fields.append(dict(shape=name, cell=cell, text=frame.text))
+                blocks.append(dict(kind="slide_text", page=pos, idx=idx, text=frame.text,
+                                   locator=f"S1:p{pos}#b{idx:02d}", slide_id=slide.slide_id))
+        pages.append(dict(page=pos, slide_id=slide.slide_id, fields=fields,
+                          charts=[o for o in _native_objects(slide.shapes) if o["kind"]=="chart"]))
+    if not any(b["text"].strip() for s in materials["sources"] for b in s["blocks"]):
+        src = Path(source)
+        materials["sources"] = [dict(source_id="S1", kind="pptx", path=src.name, ext=".pptx",
+            sha256=sha256_file(source), size=src.stat().st_size, blocks=blocks, pages=[],
+            char_count=sum(len(b["text"]) for b in blocks))]
+        materials["warnings"] = [w for w in materials["warnings"] if w["issue"] != "no_readable_material"]
+    return pages
+
+
+def compile_edits(brief, pages):
+    page = rf"(?:第\s*)?(?P<page>{_NUMBER})\s*页(?:中|上)?(?:的)?\s*"
+    quoted = r'["“「‘]([^"”」’\n]+)["”」’]'
+    patterns = [
+        ("shorten", page + r"(?:将|把)?\s*" + quoted + r"\s*(?:缩短|缩写|精简|压缩|改|替换)(?:为|成)\s*" + quoted),
+        ("emphasis", r"(?:加粗|强调)\s*" + page + quoted),
+        ("emphasis", page + r"(?:将|把)?\s*" + quoted + r"\s*(?:加粗|强调)"),
+        ("emphasis", page + r"(?:加粗|强调)\s*" + quoted),
+        ("shorten", r'(?i:shorten)\s+' + quoted + r'\s+(?i:to)\s+' + quoted + r'\s+(?i:on slide)\s+(?P<page>\d+)'),
+        ("emphasis", r'(?i:bold|emphasize)\s+' + quoted + r'\s+(?i:on slide)\s+(?P<page>\d+)'),
+    ]
+    matches = []
+    for op, pattern in patterns:
+        for match in re.finditer(pattern, brief):
+            if any(match.start() < end and match.end() > start for start, end, _ in matches):
+                continue
+            groups = list(match.groups())
+            pos = _number(groups.pop(match.re.groupindex["page"] - 1))
+            if not 1 <= pos <= len(pages):
+                raise InputIssue("constraint_conflict", "指定页码超出原稿范围。", page=pos)
+            edit = dict(op=op, slide_id=pages[pos-1]["slide_id"], text=groups[0])
+            if op == "shorten":
+                edit["replacement"] = groups[1]
+            matches.append((match.start(), match.end(), edit))
+    original = [p["slide_id"] for p in pages]
+    order = original.copy()
+    actions = (
+        rf"(?:把|将)?第\s*({_NUMBER})\s*页\s*(?:移到|移至|移动到|放到|放在)\s*第\s*({_NUMBER})\s*页(?:之)?(前|后)",
+        rf"(?:交换|对调)\s*第\s*({_NUMBER})\s*页\s*(?:与|和|、)\s*第\s*({_NUMBER})\s*页",
+        r"(?i:move\s+slide\s+(\d+)\s+(before|after)\s+slide\s+(\d+))",
+        r"(?i:swap\s+slides?\s+(\d+)\s+and\s+(?:slide\s+)?(\d+))",
+    )
+    moves = sorted((m.start(), k, m) for k, expression in enumerate(actions)
+                   for m in re.finditer(expression, brief))
+    for start, k, m in moves:
+        if any(start < b and m.end() > a for a, b, _ in matches):
+            continue
+        a, b = _number(m[1]), _number(m[3 if k == 2 else 2])
+        if a == b or not (1 <= a <= len(order) and 1 <= b <= len(order)):
+            raise InputIssue("constraint_conflict", "调序需要两个不同且有效的原页码。")
+        first, target = original[a-1], original[b-1]
+        if k in (1, 3):
+            i, j = order.index(first), order.index(target)
+            order[i], order[j] = order[j], order[i]
+        else:
+            after = (m[2] if k == 2 else m[3]).lower() in ("后", "after")
+            order.remove(first)
+            order.insert(order.index(target) + int(after), first)
+        matches.append((start, m.end(), dict(op="reorder", order=order.copy())))
+    rest = brief
+    for start, end, _ in sorted(matches, reverse=True):
+        rest = rest[:start] + rest[end:]
+    # Unhandled or negated instructions must never be silently applied.
+    if re.search(r"不要|不得|禁止|请勿|切勿|别|不必|取消|do not|don't|\bnot\b|不\s*$", rest, re.I):
+        return [], brief
+    pending = re.search(r"调整|加粗|强调|改为|替换|缩短|压缩|精简|移至|移到|移动|放到|放在|交换|对调|删除|增加|插入|重排|换图|bold|shorten|move|swap|reorder|replace|delete", rest, re.I)
+    return [m[2] for m in sorted(matches)], rest.strip() if pending else ""
+
+
+_QUANTITY = re.compile(r"[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(?:%|‰|个百分点|分钟|小时|毫秒|秒|天|周|月|年|名|人|个|倍|次|万|亿|克|千克|米|厘米|毫米|[a-zA-Zμ°]+(?:/[a-zA-Zμ]+)?))?")
+_NEGATION = re.compile(r"不|未|无|没有|否认|\b(?:not|never|no|without|cannot)\b", re.I)
+
+
+def check_rewrite(before, after):
+    """Compare the whole affected paragraph, including digits outside the match."""
+    before, after = (unicodedata.normalize("NFKC", t) for t in (before, after))
+    def negations(text):
+        # "不同路段的铺装不同" and "路面铺装各异" share a difference predicate.
+        if re.search(r"(?:不同|各异|有差异)[。！？.!?]?$",text):
+            text = re.sub(r"(?:不同|各异|有差异)(?=[。！？.!?]?$)","",text)
+            text = re.sub(r"^不同(?=[\u3400-\u9fff]{1,6}的)","",text)
+            return (True,len(_NEGATION.findall(text)))
+        return (False,len(_NEGATION.findall(text)))
+    if negations(before) != negations(after):
+        return "negation_changed"
+    def quantities(text):
+        return [re.sub(r"\s+", "", value) for value in _QUANTITY.findall(text)]
+    if quantities(before) != quantities(after):
+        return "quantity_or_unit_changed"
+    patterns = (r"上升|升至|升高|增加|增长|提高|提升|高于|大于|超过|增加至|≥|>|↑|\b(?:increas\w*|rose|higher|greater)\b",
+                r"下降|降至|降低|减少|减小|低于|小于|不足|≤|<|↓|\b(?:decreas\w*|fell|lower|less)\b")
+    def trends(text):
+        return [m.lastindex for m in re.finditer("|".join(f"({p})" for p in patterns), text, re.I)]
+    if trends(before) != trends(after):
+        return "comparison_direction_changed"
+    # Treat association, intervention, uncertainty and scope as distinct commitments.
+    for tag, pattern in (
+        ("causality",r"相关|关联|伴随|\b(?:associat\w*|correlat\w*|linked|linkage)\b"),
+        ("causality",r"导致|造成|引起|促使|引发|因果|归因于|\b(?:caus\w*|leads? to|led to|results? in|resulted in|drives?|induces?)\b"),
+        ("modality",r"可能|或许|尚待|倾向|提示|推测|有望|似乎|\b(?:may|might|could|appears?|suggests?|possibly|potentially|likely|tentative)\b"),
+        ("scope",r"仅限|只在|仅|限于|条件下|除非|如果|前提下|亚组|\b(?:only|unless|if|when|under|among|subgroup|except|restricted to)\b"),
+        ("significance",r"显著|统计学意义|\bsignifican\w*\b")):
+        if len(re.findall(pattern,before,re.I)) != len(re.findall(pattern,after,re.I)):
+            return tag + "_changed"
+    return None
+
+_LABELS = {
+    "method": ("研究方法", "Methods", "哪些对象参加了研究，观察持续了多久？"),
+    "result": ("研究结果", "Results", "比较起点和终点时，分母与观察窗口是否一致？"),
+    "limit": ("研究局限", "Limitations", "哪些条件限制了结论的适用范围？"),
+    "context": ("研究问题", "Research question", "这项研究试图回答什么问题？"),
+    "decision": ("后续研究", "Next steps", "还需要哪些证据才能作出决定？"),
+    "conclusion": ("研究结论", "Conclusion", "哪些结论能从现有数据中直接得出？"),
+}
+
+
+def template_plan(candidates, constraints, brief, classify, heading=None):
+    """Prefer a requested cover and named sections. Keep each body tied to its source."""
+    cover = bool(re.search(r"封面|\b(?:cover|title slide)\b", brief, re.I)) and not re.search(
+        r"(?:无|省略|不要|不含|不加)封面|(?:no|without) (?:a )?cover", brief, re.I)
+    count = int(constraints.get("slide_count") or min(len(candidates) + int(cover and bool(heading)), 10))
+    roles = {"方法": "method", "结果": "result", "局限": "limit", "限制": "limit",
+             "结论": "conclusion", "背景": "context", "问题": "context",
+             "methods": "method", "results": "result", "limitations": "limit", "conclusion": "conclusion"}
+    requested = list(dict.fromkeys(roles[m.group().lower()] for m in
+        re.finditer("|".join(roles), brief, re.I)))
+    pool, seen = [], set()
+    for s in candidates:
+        text = s["claim"]
+        if text in seen:
+            continue
+        seen.add(text)
+        role = classify(text)
+        if re.search(r"局限|没有设置|无法确定|未设置|不能推断|无法推断|未纳入|缺乏|no control|without a control", text, re.I):
+            role = "limit"
+        elif role == "context" and re.search(r"参加|纳入|招募|随机|分组|调查|participants|enrolled|randomized", text, re.I):
+            role = "method"
+        elif re.match(r"(?:结论|conclusion)", text, re.I):
+            role = "conclusion"
+        pool.append((role, s))
+    plan = []
+    if cover and (heading or pool):
+        if heading:
+            text = re.sub(r"^#{1,6}\s+", "", heading["text"]).strip()
+            first = {"claim": text, "evidence": {"quote": text, "locator": heading["locator"]}}
+        else:
+            _, first = pool.pop(0)
+        first.update(kind="cover", notes="先说明研究要回答的问题，再介绍证据。")
+        plan.append(first)
+    labels = {}
+    while pool and len(plan) < count:
+        slot = len(plan) - int(cover)
+        preferred = requested[slot] if slot < len(requested) else None
+        idx = next((i for i, (r, _) in enumerate(pool) if r == preferred), 0)
+        role, item = pool.pop(idx)
+        zh, en, cue = _LABELS[role]
+        sentence = item["claim"]
+        label = zh if re.search(r"[\u3400-\u9fff]", sentence) else en
+        labels[label] = labels.get(label, 0) + 1
+        if labels[label] > 1:
+            label += " " + str(labels[label])
+        item.update(kind=role, section_heading=label, bullets=[sentence], notes=cue)
+        plan.append(item)
+    return plan
+
+
+def migrate(source, materials, constraints, work_dir):
+    """Rebuild a simple source deck on a different master without paraphrasing."""
+    from . import evidence
+    from pptx.enum.shapes import PP_PLACEHOLDER as PH
+    path = Path(source)
+    if not path.is_file():
+        raise InputIssue("missing_input:starting_deck", "指定的原稿不存在。")
+    prs = pptxout._read_presentation(path)
+    source_id = f"S{len(materials['sources']) + 1}"
+    blocks, slides, warnings, pages = [], [], [], []
+    report = dict(source=path.name, sha256=sha256_file(path), pages=pages, warnings=warnings,
+                  scope="原稿逐页转录。独立材料核对只覆盖正文的逐字匹配，不核实图像和讲稿的科研结论。")
+    if constraints.get("slide_count") and str(len(prs.slides)) != str(constraints["slide_count"]):
+        warnings.append({"issue": "retained_original_page_count", "actual": len(prs.slides)})
+    positions = {s.slide_id:i for i,s in enumerate(prs.slides,1)}
+    for pos, page in enumerate(prs.slides, 1):
+        locator = f"{source_id}:p{pos}#b01"
+        title_shape = page.shapes.title
+        body, frames = [], []
+        row = dict(page=pos, slide_id=page.slide_id, locator=locator, material_matches=[])
+        pages.append(row)
+        def warn(reason, **details):
+            warnings.append(dict(page=pos, issue=reason, **details))
+        if page._element.xpath("./p:timing|./p:transition"):
+            warn("animation_or_transition_not_transferred")
+        for shape in page.shapes:
+            if shape.is_placeholder and shape.placeholder_format.type in (PH.SLIDE_NUMBER, PH.FOOTER, PH.DATE):
+                continue
+            if title_shape is not None and shape.shape_id == title_shape.shape_id:
+                continue
+            if shape.has_table:
+                if shape._element.xpath(".//*[@r:id or @r:embed or @r:link]"):
+                    warn("linked_table_needs_review",shape=shape.name)
+                else:
+                    frames.append(dict(kind="table",id=shape.shape_id,left=shape.left,xml=shape._element.xml,
+                                       cells=[[c.text for c in r.cells] for r in shape.table.rows]))
+            elif shape.has_chart:
+                from .native_frames import extract_chart
+                item = extract_chart(shape)
+                if item:
+                    frames.append(item)
+                else:
+                    warn("unmapped_chart",shape=shape.name)
+            elif shape.has_text_frame and shape.text.strip():
+                body.append(shape.text)
+            elif shape._element.tag != pptxout.qn("p:pic") and not shape.is_placeholder:
+                warn("unmapped_object", shape=shape.name)
+        title = title_shape.text if title_shape is not None else ""
+        if not title.strip():
+            if not body:
+                raise InputIssue("missing_input:claims", "原页缺少可迁移文字，请单独指定页面内容。", page=pos)
+            title = body.pop(0)
+            row["title_from_first_text_frame"] = True
+        if title in body:
+            warn("duplicate_title_in_body")
+        for text in body or [title]:
+            found = evidence.find(text, materials, min_len=1)
+            row["material_matches"].append(found if found and found["checked"] else None)
+            if materials["sources"] and not row["material_matches"][-1]:
+                warn("no_exact_material_match", text=text)
+        text = "\n".join([title, *body])
+        blocks.append(dict(kind="slide_text", page=pos, idx=1, text=text, locator=locator, slide_id=page.slide_id))
+        note = page.notes_slide.notes_text_frame if page.has_notes_slide else None
+        row["notes_from_source"] = bool(note and note.text)
+        cover = title_shape is not None and title_shape.placeholder_format.type == PH.CENTER_TITLE
+        measures = _QUANTITY.findall(re.sub(r"第\s*\d+\s*页|\bslides?\s+\d+", "", text, flags=re.I))
+        if len(measures) >= 2:
+            question = f"{measures[0]}与{measures[1]}分别对应哪种条件，能否直接比较？"
+        elif re.search(r"不能|仅|局限|缺乏|未知|无法", text):
+            question = f"根据“{title}”，哪些情形尚未得到验证？"
+        elif cover:
+            question = f"“{title}”要回答什么问题？"
+        else:
+            question = f"“{title}”依赖哪些观察条件？"
+        spec = dict(claim=title, bullets=body, question=question, kind="cover" if cover else "content",
+                    notes=note.text if note is not None else "", evidence=dict(
+                        locator=locator, source_id=source_id, page=pos, quote=text,
+                        char_start=0, char_end=len(text)))
+        from .native_frames import read_navigation
+        links = read_navigation(page,positions,warn)
+        if links:
+            spec["navigation"] = links
+        if frames:
+            spec["data_frames"] = sorted(frames, key=lambda a:a["left"] or 0)
+        pictures = list(pptxout._pictures(page.shapes))
+        if len(pictures) > 1:
+            warn("multiple_pictures_need_layout", count=len(pictures))
+        elif pictures:
+            shape = pictures[0]
+            try:
+                if shape.rotation or any([shape.crop_left, shape.crop_right, shape.crop_top, shape.crop_bottom]):
+                    warn("cropped_or_rotated_picture_needs_review")
+                else:
+                    image = shape.image
+                    width, height = image.size
+                    digest = hashlib.sha256(image.blob).hexdigest()
+                    target = Path(work_dir) / "original-media" / (digest + "." + image.ext)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(image.blob)
+                    row["picture"] = dict(sha256=digest, shape_id=shape.shape_id, width=width, height=height)
+                    spec["original_picture"] = dict(row["picture"], src=str(target.resolve()))
+            except (KeyError, ValueError, AttributeError, OSError):
+                warn("unreadable_picture")
+        slides.append(spec)
+    materials["sources"].append(dict(source_id=source_id, kind="pptx", path=path.name, ext=".pptx",
+        sha256=report["sha256"], size=path.stat().st_size, blocks=blocks, pages=[],
+        char_count=sum(len(b["text"]) for b in blocks)))
+    materials["warnings"] = [w for w in materials["warnings"] if w["issue"] != "no_readable_material"]
+    return dict(slides=slides, migration=report)
+
+
+def original_picture(slide):
+    image = slide.get("original_picture")
+    if image:
+        slide["figure"] = {k: v for k, v in image.items() if k != "src"}
+        slide["figure"]["locator"] = slide["evidence"]["locator"]
+    return image
+
+
+def verify_transfer(native, spec, report):
+    """Check the reopened deck against source-derived content and recorded slot choices."""
+    migration = spec["migration"]
+    for page, row, original, layout in zip(native.slides, migration["pages"], spec["slides"], report["slides"]):
+        frames = [f.text for _, _, f in pptxout.native_text_frames(page.shapes)]
+        expected = [original["claim"], *original["bullets"]]
+        note = page.notes_slide.notes_text_frame if page.has_notes_slide else None
+        checks = dict(text=all(any(line in value for value in frames) for line in expected),
+                      notes=bool(note and original["notes"] in note.text),
+                      requested_layout=not layout["requested_layout"] or page.slide_layout.name == layout["requested_layout"])
+        if row.get("picture"):
+            pictures = list(pptxout._pictures(page.shapes))
+            checks["original_picture"] = len(pictures) == 1 and (
+                hashlib.sha256(pictures[0].image.blob).hexdigest() == row["picture"]["sha256"]
+                and not any([pictures[0].crop_left, pictures[0].crop_right,
+                             pictures[0].crop_top, pictures[0].crop_bottom]))
+        for link in original.get("navigation", []):
+            owner = next((s for s in page.shapes if s.shape_id==link.get("saved_id")), None)
+            actual = owner.click_action.target_slide if owner is not None else None
+            ok = actual is not None and actual.slide_id==native.slides[link["target_page"]-1].slide_id
+            checks[f"navigation_{link['shape_id']}"] = link["checked"] = ok
+        for obj in original.get("data_frames", []):
+            saved = next((a for a in page.shapes if a.shape_id == obj.get("saved_id")), None)
+            if obj["kind"]=="chart":
+                checks[f"chart_{obj['id']}"] = bool(saved is not None and saved.has_chart and
+                    hashlib.sha256(saved.chart.part.blob).hexdigest()==obj["chart_sha256"] and
+                    hashlib.sha256(saved.chart.part.chart_workbook.xlsx_part.blob).hexdigest()==obj["book_sha256"])
+                for key in ("xml","chart","book"):
+                    obj.pop(key,None)
+                continue
+            checks[f"{obj['kind']}_{obj['id']}"] = bool(saved is not None and saved.has_table and not obj.get("overflow") and
+                [[c.text for c in r.cells] for r in saved.table.rows]==obj["cells"])
+            obj.pop("xml",None)
+        row["saved_checks"] = checks
+        if not all(checks.values()):
+            migration["warnings"].append(dict(page=row["page"], issue="transfer_mismatch",
+                                               fields=[k for k, v in checks.items() if not v]))
+
+
+def handle_partial_geometry(native, path, report):
+    """Office treats a position-only layout transform as a zero-size title box."""
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    changed = False
+    for page, row in zip(native.slides, report["slides"]):
+        # When the last full-width punctuation misses a line by less than one
+        # default inset, free that space without changing font or geometry.
+        defaults = page.slide_layout.slide_master._element.xpath(".//p:bodyStyle/a:lvl1pPr")
+        for slot in page.placeholders:
+            if not defaults or not slot.has_text_frame or not slot.width or slot.placeholder_format.type not in (
+                    pptxout.PH.BODY, pptxout.PH.OBJECT):
+                continue
+            base = page.slide_layout.placeholders.get(idx=slot.placeholder_format.idx)
+            sizes = (base._element.xpath("./p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr/@sz")
+                     if base is not None else []) or defaults[0].xpath("./*[local-name()='defRPr']/@sz")
+            if not sizes:
+                continue
+            frame = slot.text_frame
+            free = slot.width.pt - frame.margin_left.pt - frame.margin_right.pt - int(defaults[0].get("marL",0))/12700
+            size = int(sizes[0])/100
+            for p in frame.paragraphs:
+                # Reserve a second line for a short final measurement when the
+                # existing column is wide enough for digits but not punctuation.
+                tail = re.fullmatch(r"([\u3400-\u9fff]{3,})([−+-]?\d+(?:\.\d+)?)([\u3400-\u9fff%°℃]{1,3}[。！？])", p.text)
+                if tail and len(frame.paragraphs)==1 and slot.height and slot.height.pt > size*3:
+                    prefix = len(tail[1])*size
+                    suffix = (len(tail[2])*.48 + len(tail[3]))*size
+                    if suffix < prefix and 0 < prefix+suffix-free < size*1.15:
+                        inset = frame.margin_right.pt + free - prefix - size*.25
+                        row.setdefault("adjustments", []).append(dict(idx=slot.placeholder_format.idx,
+                            reason="keep_measurement_together", old_right_pt=frame.margin_right.pt,
+                            new_right_pt=round(inset,2)))
+                        frame.margin_right = pptxout.Pt(inset)
+                        changed = True
+                        break
+                if not re.fullmatch(r"[\u3400-\u9fff，、；：]+[。！？]", p.text):
+                    continue
+                overflow = len(p.text)*size - free
+                if 0 < overflow <= frame.margin_right.pt:
+                    row.setdefault("adjustments", []).append(dict(idx=slot.placeholder_format.idx,
+                        reason="avoid_orphan_punctuation", old_right_pt=frame.margin_right.pt, new_right_pt=0))
+                    frame.margin_right = 0
+                    changed = True
+                    break
+        title = page.shapes.title
+        if title is None:
+            continue
+        base = page.slide_layout.placeholders.get(idx=title.placeholder_format.idx)
+        if base is not None and base._element.xpath("./p:spPr/a:xfrm[a:off and not(a:ext)]"):
+            title.text_frame.word_wrap = False
+            title.text_frame.vertical_anchor = MSO_ANCHOR.TOP
+            # Office can position the CJK ascenders above the slide when the
+            # inherited transform has a zero top offset but no explicit extent.
+            offset = (title.top or 0) / 12700
+            old_margin = title.text_frame.margin_top.pt
+            if offset + old_margin < 20:
+                title.text_frame.margin_top = pptxout.Pt(20-offset)
+                row.setdefault("adjustments",[]).append(dict(idx=title.placeholder_format.idx,
+                    reason="position_only_title_ascent",old_top_pt=old_margin,new_top_pt=20-offset))
+            for paragraph in title.text_frame.paragraphs:
+                paragraph.alignment = PP_ALIGN.LEFT
+            row["fallbacks"].append(dict(field="title", reason="position_only_layout_transform",
+                                         action="top_left_no_wrap"))
+            changed = True
+    if changed:
+        native.save(path)
+        return pptxout._read_presentation(path)
+    return native
+
+
+def _face(s):
+    return re.sub(r"[^a-z0-9]", "", s.split("+")[-1].casefold())
+
+
+def _installed_faces():
+    try:
+        import winreg
+    except ImportError:
+        return None
+    names = set()
+    for root in (winreg.HKEY_LOCAL_MACHINE,winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(root,r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as k:
+                for i in range(winreg.QueryInfoKey(k)[1]):
+                    names.add(_face(winreg.EnumValue(k,i)[0].split("(")[0]))
+        except OSError:
+            continue
+    return sorted(names) or None
+
+
+def delivery_issue(mode, reports, checks):
+    """Keep page-level recovery separate from a verified template or picture."""
+    audit = checks.get("pdf",{}).get("native_text_audit",[])
+    ppt = checks.setdefault("pptx",{}).setdefault("checks",{})
+    problems = []
+    if mode == "template":
+        installed = _installed_faces()
+        for row in reports.get("template_report",{}).get("slides",[]):
+            page = row["slide"]
+            errors = [e for e in row.get("fallbacks",[]) if e.get("reason") in {
+                "requested_layout_missing","no_picture_placeholder","no_compatible_placeholder",
+                "missing_content_slot","table_exceeds_slot","no_unique_link_source"}]
+            row["requested_layout_used"] = not row.get("requested_layout") or row["layout"]==row["requested_layout"]
+            row["required_placeholders_inherited"] = not any(e["field"]!="layout" for e in errors)
+            row["release_issues"] = list(errors)
+            if not row["requested_layout_used"] and not errors:
+                row["release_issues"].append(dict(reason="requested_layout_missing"))
+            if page<=len(audit):
+                a = audit[page-1]
+                fonts = a.get("pdf_fonts",[])
+                row["font_check"] = []
+                for field in ("major_latin","minor_latin"):
+                    face = row.get("theme",{}).get(field)
+                    if not face or not _face(face):
+                        continue
+                    seen = [s for s in fonts if _face(s).startswith(_face(face))]
+                    match = next((s for s in installed or [] if s.startswith(_face(face))),None)
+                    row["font_check"].append(dict(field=field,requested=face,system_match=match,
+                        pdf_match=seen,pdf_fonts=fonts))
+                    if installed and not match and not seen:
+                        row["release_issues"].append(dict(reason="font_substitution",field=field,requested=face))
+                for k in ("orphan_punctuation","geometry_issues"):
+                    if a.get(k):
+                        row["release_issues"].append(dict(reason=k,detail=a[k]))
+            if row["release_issues"]:
+                problems.append(dict(page=page,items=row["release_issues"]))
+        ppt["template_fidelity"] = not problems
+    elif mode == "edit":
+        for item in reports.get("edit_log",{}).get("picture_replacements",[]):
+            row = next((r for r in audit if r["slide_id"]==item["slide_id"]),None)
+            x,y,w,h = item["bounds_pt"]
+            def covered(box):
+                left,top,right,bottom = box
+                overlap = max(0,min(x+w,right)-max(x,left))*max(0,min(y+h,bottom)-max(y,top))
+                return w*h>0 and overlap >= .94*w*h and overlap >= .90*(right-left)*(bottom-top)
+            item["pdf_bounds_verified"] = bool(row and any(covered(b) for b in row["image_boxes"]))
+            if not item["pdf_bounds_verified"]:
+                problems.append(dict(slide_id=item["slide_id"],shape=item["shape"],reason="image_bounds_unverified"))
+        ppt["replacement_images_present"] = not problems
+    if problems:
+        return InputIssue("constraint_conflict","模板继承或换图显示未通过核查，详见逐页记录。",pages=problems)
+
+
+def verify_pdf(native, pdf_path):
+    """Flag likely clipped text or missing glyphs, including runs split by emphasis."""
+    import pymupdf
+    def canonical(value):
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", value))
+    rows = []
+    with pymupdf.open(pdf_path) as pdf:
+        for pos, (page, rendered) in enumerate(zip(native.slides, pdf), 1):
+            text = canonical(rendered.get_text())
+            missing = []
+            for name, cell, frame in pptxout.native_text_frames(page.shapes):
+                for paragraph in frame.paragraphs:
+                    if paragraph._p.xpath("./a:fld"):
+                        continue  # PowerPoint refreshes cached slide numbers and dates.
+                    if canonical(paragraph.text) not in text:
+                        missing.append(dict(shape=name, cell=cell, text=paragraph.text))
+            punctuation = [line.strip() for line in rendered.get_text().splitlines()
+                           if re.fullmatch(r"[，。！？；、]+", line.strip())]
+            spans = [s for b in rendered.get_text("dict",flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+                     for line in b.get("lines",[]) for s in line["spans"] if s["text"].strip()]
+            boxes = [pymupdf.Rect(s["bbox"]) for s in spans]
+            issues = []
+            bounds = rendered.rect + (-1,-1,1,1)
+            for i,b in enumerate(boxes):
+                if not bounds.contains(b):
+                    issues.append(dict(reason="outside_page",text=spans[i]["text"],bounds=list(b)))
+                for j in range(i):
+                    other = boxes[j]
+                    if (b & other).get_area() > .45*min(b.get_area(),other.get_area()):
+                        issues.append(dict(reason="overlap",texts=[spans[i]["text"],spans[j]["text"]],
+                                           bounds=[list(b),list(other)]))
+            rows.append(dict(page=pos, slide_id=page.slide_id, missing=missing,
+                             image_boxes=[list(im["bbox"]) for im in rendered.get_image_info()],
+                             pdf_fonts=sorted({s["font"] for s in spans}),geometry_issues=issues,
+                             orphan_punctuation=punctuation))
+    return rows
+
+
+def _native_objects(shapes):
+    """Expose paragraph coordinates, table cells, embedded picture and chart parts."""
+    from lxml import etree
+    for shape in shapes:
+        ident = dict(shape_id=shape.shape_id, shape=shape.name)
+        if hasattr(shape, "shapes"):
+            yield from _native_objects(shape.shapes)
+        elif shape._element.tag == pptxout.qn("p:pic"):
+            try:
+                digest = hashlib.sha256(shape.image.blob).hexdigest()
+            except (ValueError, KeyError, OSError, AttributeError):
+                digest = None
+            yield dict(ident, kind="picture", sha256=digest)
+        elif shape.has_chart:
+            try:
+                part = shape.chart.part
+                xml = etree.fromstring(part.blob)
+                data = []
+                for node in xml.findall(".//"+pptxout.qn("c:ser")):
+                    def points(local):
+                        return [v.text for v in node.findall(".//"+pptxout.qn("c:"+local)+"//"+pptxout.qn("c:v"))]
+                    def indexed(local):
+                        return {pt.get("idx"):pt.findtext(pptxout.qn("c:v"))
+                                for pt in node.findall(".//"+pptxout.qn("c:"+local)+"//"+pptxout.qn("c:pt"))}
+                    category = indexed("cat")
+                    data.append(dict(name=points("tx"), categories=points("cat"), values=points("val"),
+                                     x=points("xVal"), y=points("yVal"), points=[
+                                         dict(index=idx, category=category.get(idx), value=value)
+                                         for idx, value in indexed("val").items()]))
+                workbooks = [dict(part=str(r.target_part.partname), sha256=hashlib.sha256(r.target_part.blob).hexdigest())
+                             for r in part.rels.values() if not r.is_external and r.reltype.endswith("/package")]
+                yield dict(ident, kind="chart", part=str(part.partname), series=data, workbooks=workbooks,
+                           sha256=hashlib.sha256(part.blob).hexdigest())
+            except (ValueError, KeyError, OSError, AttributeError, NotImplementedError):
+                yield dict(ident, kind="chart", sha256=None)
+        else:
+            for _, cell, frame in pptxout.native_text_frames([shape]):
+                for no, p in enumerate(frame.paragraphs, 1):
+                    if p.text.strip() and not p._p.xpath("./a:fld"):
+                        yield dict(ident, kind="table_cell" if cell else "text", cell=cell, paragraph=no,
+                                   text=p.text)
+
+
+def _exact_match(text, src, blocks):
+    if not text:
+        return None
+    for block in blocks:
+        for m in re.finditer(re.escape(text), block["text"]):
+            # A standalone table value must not match a suffix of a larger number.
+            before, after = block["text"][:m.start()], block["text"][m.end():]
+            if ((text[0].isdigit() and re.search(r"[\d.−+-]$", before)) or
+                    (text[-1].isdigit() and re.match(r"\d|\.\d", after))):
+                continue
+            return dict(source_id=src["source_id"], locator=block["locator"], page=block.get("page"),
+                        char_start=m.start(), char_end=m.end(), quote=text, checked=True)
+
+
+def _category_match(label, value, papers):
+    """Only attribute a chart/table value when a unique clause carries its category."""
+    if not label or not value:
+        return None
+    hits = []
+    for src in papers:
+        for block in src["blocks"]:
+            if label not in block["text"] or value not in block["text"]:
+                continue
+            for clause in re.finditer(r"[^。；;！？!?\n]+", block["text"]):
+                if label not in clause.group() or value not in clause.group():
+                    continue
+                numbers = re.findall(r"[+−-]?\d+(?:\.\d+)?", clause.group().replace(label, "", 1))
+                if numbers != [value]:
+                    continue
+                anchor = _exact_match(value, src, [dict(block, text=clause.group())])
+                if anchor:
+                    anchor["char_start"] += clause.start()
+                    anchor["char_end"] += clause.start()
+                    anchor["category"] = label
+                    anchor["context"] = clause.group()
+                    hits.append(anchor)
+    return hits[0] if len(hits)==1 else None
+
+
+def trace_objects(native, slides, materials, source, edit_log):
+    """Keep page-level claims separate from the physical evidence for each object."""
+    original = pptxout._read_presentation(source) if source else None
+    by_id = {p.slide_id: (i, p) for i,p in enumerate(original.slides, 1)} if original else {}
+    embedded = next((s for s in materials["sources"] if s["kind"] == "pptx"), None)
+    papers = [s for s in materials["sources"] if s["kind"] != "pptx"]
+    replacements = (edit_log or {}).get("picture_replacements", [])
+    def coordinate(item):
+        return (item["shape_id"], item.get("cell"), item.get("paragraph"))
+    for pos, (saved, spec) in enumerate(zip(native.slides, slides), 1):
+        if edit_log and original:
+            page_no, page = by_id[saved.slide_id]
+        elif original:
+            page_no, page = pos, original.slides[pos-1]
+        else:
+            page_no, page = None, None
+        previous = list(_native_objects(page.shapes)) if page is not None else []
+        blocks = [b for b in embedded["blocks"] if b.get("page") == page_no] if embedded else []
+        objects = spec["objects"] = list(_native_objects(saved.shapes))
+        labels = {(o["shape_id"],o["cell"][0]):o["text"] for o in objects
+                  if o.get("cell") and o["cell"][1]==1 and o["paragraph"]==1}
+        for item in objects:
+            if edit_log:
+                matches = [obj for obj in previous if coordinate(obj)==coordinate(item) and obj["kind"]==item["kind"]]
+            elif any(f.get("saved_id")==item["shape_id"] for f in spec.get("data_frames",[])):
+                prior_id = next(f["id"] for f in spec["data_frames"] if f.get("saved_id")==item["shape_id"])
+                matches = [obj for obj in previous if obj["shape_id"]==prior_id and
+                           coordinate(obj)[1:]==coordinate(item)[1:] and obj["kind"]==item["kind"]]
+            elif "text" in item:
+                matches = [obj for obj in previous if obj.get("text")==item["text"]]
+            else:
+                matches = [obj for obj in previous if obj.get("sha256") and obj["sha256"]==item.get("sha256")]
+            old = matches[0] if len(matches)==1 else None
+            if old:
+                item["original"] = dict(path=Path(source).name, page=page_no, slide_id=page.slide_id,
+                                        **{k:v for k,v in old.items() if k not in ("kind","series","workbooks")})
+            elif len(matches)>1:
+                item["ambiguous_original_ids"] = [m["shape_id"] for m in matches]
+            if "text" not in item:
+                item["same_bytes"] = bool(old and old["sha256"] and old["sha256"]==item["sha256"])
+                if item["kind"]=="chart":
+                    item["same_workbooks"] = bool(old and old.get("workbooks") and
+                        [w["sha256"] for w in old["workbooks"]]==[w["sha256"] for w in item.get("workbooks",[])])
+                    for series in item.get("series", []):
+                        for point in series["points"]:
+                            point["paper"] = _category_match(point["category"], point["value"], papers)
+                elif spec.get("figure"):
+                    item["figure"] = spec["figure"]
+                for edit in replacements:
+                    if edit["slide_id"]==saved.slide_id and edit["shape_id"]==item["shape_id"]:
+                        item["replacement"] = dict(image=edit["image"], checked=edit["after_sha256"]==item["sha256"])
+                continue
+            text = item["text"]
+            prior = old["text"] if old else text
+            if embedded:
+                item["source_span"] = _exact_match(prior, embedded, blocks)
+            if item["cell"] and item["cell"][1]>1 and re.fullmatch(r"[+−-]?\d+(?:\.\d+)?", text):
+                label = labels.get((item["shape_id"],item["cell"][0]))
+                item["paper"] = _category_match(label, text, papers)
+            else:
+                for src in papers:
+                    ref = _exact_match(text, src, src["blocks"]) or _exact_match(prior, src, src["blocks"])
+                    if ref:
+                        item["paper"] = ref
+                        break
+            if old:
+                item["same_text"] = text == prior
+            item["quantities"] = []
+            for m in _QUANTITY.finditer(text):
+                value = dict(raw=m.group(), start=m.start(), end=m.end())
+                for field in ("source_span", "paper"):
+                    anchor = item.get(field)
+                    if not anchor:
+                        continue
+                    span = anchor["quote"]
+                    if text == span:
+                        start = m.start()
+                    else:
+                        positions = [q.start() for q in _QUANTITY.finditer(span) if q.group()==m.group()]
+                        if len(positions) != 1:
+                            continue
+                        start = positions[0]
+                    absolute = anchor["char_start"] + start
+                    value[field] = dict(locator=anchor["locator"], char_start=absolute,
+                                        char_end=absolute+len(m.group()))
+                item["quantities"].append(value)
