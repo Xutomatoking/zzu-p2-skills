@@ -1032,7 +1032,10 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
         for slide in spec.get("slides", []):
             if slide.get("kind") == "figure":
                 _figure_caption(slide, materials)
-            _anchor(slide, materials)
+            if profile.get("id")=="p6" and mode!="edit" and cim_path:
+                _restore_scope(slide,materials)
+            else:
+                _anchor(slide, materials)
 
     slides = spec.get("slides") or []
     if profile.get("id")=="p6" and (spec.get("meta") or {}).get("excluded_reference_blocks"):
@@ -1564,6 +1567,37 @@ def _selfcheck_md(sc) -> str:
     lines += ["", "**Verdict**: %s — %s" % (verdict, sc["summary"]), ""]
     return "\n".join(lines)
 
+def _restore_scope(slide, materials):
+    """An exact substring may exclude the source's negation or qualification."""
+    _anchor(slide, materials)
+    ev=slide["evidence"]
+    if not ev.get("checked"):
+        return
+    quote=ev["quote"]
+    text=next((b["text"] for _,b in mat_mod.all_blocks(materials)
+               if b["locator"]==ev["locator"]), "")
+    start=ev.get("char_start",text.find(quote))
+    if start<0 or text[start:start+len(quote)]!=quote:
+        return
+    end=start+len(quote)
+    separators=[m.end() for m in re.finditer(
+        r"(?<=[。！？])|(?<=[.!?])(?<!\bFig\.)(?<!\bEq\.)(?<!\bTab\.)\s+",text,re.I)]
+    left=max([0]+[pos for pos in separators if pos<=start])
+    right=min([len(text)]+[pos for pos in separators if pos>=end])
+    omitted=text[left:start]+" "+text[end:right]
+    if not re.search(r"\b(?:no|never|not|without|neither|only|except|may|might|unless|insufficient|unlikely|inconclusive|exploratory|unrelated)\b|n’t\b|n't\b|未|无|不|非|可能|仅限|尚缺|无法|探索性",omitted,re.I):
+        return
+    restored=text[left:right].strip()
+    if not restored or restored==quote:
+        return
+    slide["supplied_claim"]=slide.get("claim")
+    slide["claim"]=restored
+    slide["evidence"]={"locator":ev["locator"],"quote":restored}
+    slide["notes"]=(slide.get("notes") or "")+"\n原引文缺少限定语，已回到完整原句。"
+    slide["bullets"]=[]
+    _anchor(slide,materials)
+
+
 def _anchor(slide, materials):
     ev = slide.setdefault("evidence", {})
     quote = ev.get("quote") or ""
@@ -1727,6 +1761,9 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
     for candidate in _candidates(materials):
         key = " ".join(candidate["claim"].split())
         source_claims.setdefault(key, candidate)
+    if authored:
+        for row in authored["slides"]+list(authored.get("qa_backup") or []):
+            _restore_scope(row,materials)
     pool = authored["slides"] if authored else list(source_claims.values())
     if not pool:
         raise InputIssue("missing_input:claims", "提纲需要至少一条可引用的主张。")
