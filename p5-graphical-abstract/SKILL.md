@@ -47,7 +47,7 @@ XLSX 输入使用各工作表首个非空行作为表头。程序读取列名匹
 
 表格可增加 reading 或 value、unit、condition、minutes。读数保留正负号、精度和单位，条件在对应卡片显示。两组方法的结论宜从完整分支名开始，如 “North plate stayed cooler”。脚本对 cooler、higher、lower、更低、更高等明确方向词，在同单位、同条件和同时间下检查数值顺序。发现矛盾或无法归属时，图上标出条件或时间错配、错组或读数矛盾，无法归类时提示 Comparison needs review，状态为 partial，qa.comparison_issues 保留分支行和原句。复杂统计推断、速率、不同量纲与其他比较措辞需要人工核对，不能由数字大小直接推断。
 
-若工单要求修订已有 SVG，在 case.json 写入 "svg_revision": {"source":"original.svg","plan":"plan.json"}，使用同一入口。计划示例为 {"evidence":{"r":{"file":"note.txt","line":1,"quote":"Revised reading 17.5 cm"}},"edits":[{"id":"reading","field":"#text","before":"8.0 cm","after":"17.5 cm","evidence":"r"}]}。证据文件位于计划所在目录，按 UTF-8 读取。源图的命名图层与画布须保留。对照 edit_log.json、provenance.json 和 PDF 预览核验修改位置及证据。修订模式按原图尺寸导出，需自行核对另行指定的像素要求。
+若工单要求修订已有 SVG，在 case.json 写入 "svg_revision": {"source":"original.svg","plan":"plan.json"}，使用同一入口。计划示例为 {"evidence":{"r":{"file":"note.txt","line":1,"quote":"Revised reading 17.5 cm"}},"edits":[{"id":"reading","field":"#text","before":"8.0 cm","after":"17.5 cm","evidence":"r"}]}。证据文件位于计划所在目录，按 UTF-8 读取。源图的命名图层与画布须保留。对照 edit_log.json、provenance.json 和 PDF 预览核验修改位置及证据。修订时保留 SVG 和 PDF 画布。在 constraints.canvas_px 填入像素宽高，例如 [1200,675]，对 PNG 和 TIFF 使用相同的指定尺寸，打印分辨率另填 constraints.dpi。指定像素而未给出 DPI 时默认 300。目标比例与原图不符时仅保留原比例预览，状态 partial，详见 export_checks。未给出像素时沿用原图尺寸和导出分辨率。
 
 ### 修订核验范围
 

@@ -1,0 +1,121 @@
+{
+  "task": "p3",
+  "control": {
+    "id": "base",
+    "name": "BASE arm - naive figure (ablation)",
+    "challenge": "ablation",
+    "kind": "figure",
+    "cim_mode": "naive",
+    "evidence": false,
+    "canvas": {
+      "w_mm": 180,
+      "h_mm": 120,
+      "dpi": 150,
+      "margin_mm": 5,
+      "bg": "#FFFFFF"
+    },
+    "type": {
+      "title": 8.5,
+      "entity": 7.0,
+      "note": 6.0,
+      "panel": 9.0,
+      "zone_label": 6.0,
+      "leading": 1.25,
+      "min_pt": 5.5
+    },
+    "stroke": {
+      "box": 0.7,
+      "flow": 0.9,
+      "hair": 0.35,
+      "zone": 0.5
+    },
+    "palette": [
+      "#777777"
+    ],
+    "layout": {
+      "grammar": "grid",
+      "gap_x": 10,
+      "gap_y": 7,
+      "node_pad_x": 5,
+      "node_pad_y": 3,
+      "max_node_pt": 64,
+      "title": false,
+      "legend": false,
+      "footnote": false,
+      "auto_panels": false,
+      "zones": "off",
+      "kind_order": []
+    },
+    "cim": {
+      "max_entities": 12,
+      "default_zone": "main",
+      "kind_rules": [],
+      "zone_rules": [],
+      "zone_labels": {
+        "main": "Main"
+      },
+      "legend_order": []
+    },
+    "exports": {
+      "formats": [
+        "png"
+      ],
+      "dpi": 150,
+      "preview_dpi": 150
+    },
+    "qa": {
+      "min_font_pt": 5.5,
+      "max_overlaps": 0,
+      "max_text_overflow": 0,
+      "max_offcanvas": 0,
+      "max_edge_crossings": 99
+    }
+  },
+  "reference": {
+    "entities": [
+      {
+        "id": "E1",
+        "label": "PYR1"
+      },
+      {
+        "id": "E2",
+        "label": "PP2C"
+      },
+      {
+        "id": "E3",
+        "label": "SnRK2"
+      },
+      {
+        "id": "E4",
+        "label": "ABF2"
+      }
+    ],
+    "relations": [
+      {
+        "src": "E1",
+        "dst": "E2",
+        "type": "inhibits"
+      },
+      {
+        "src": "E2",
+        "dst": "E3",
+        "type": "inhibits"
+      },
+      {
+        "src": "E3",
+        "dst": "E4",
+        "type": "activates"
+      },
+      {
+        "src": "E4",
+        "dst": "E1",
+        "type": "unknown"
+      }
+    ]
+  },
+  "inputs": [
+    "case.json",
+    "task.md",
+    "material.md"
+  ]
+}

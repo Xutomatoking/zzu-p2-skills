@@ -69,7 +69,11 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                 cim = optical
             else:
                 cim.setdefault("meta", {})["profile"] = profile.get("id")
-                cim_mod.admit_relations(cim, materials)
+                if profile.get("id") == "p1":
+                    work_order = "\n".join(dict.fromkeys([task, str(case.get("task") or "")]))
+                    cim_mod.admit_relations(cim, materials, work_order=work_order)
+                else:
+                    cim_mod.admit_relations(cim, materials)
                 if cim.get("meta", {}).get("producer") == "optical_path":
                     cim["meta"]["producer"] = "unverified_path"
     if stage != "prepare":
@@ -117,6 +121,8 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
         from . import sequence
         if grammar == "sequence":
             qa_report["step_sequence"] = sequence.step_sequence(cim)
+            qa_report["crossing_points"] = [dict(hit,panel=p["id"])
+                for p in scene["panels"] for hit in p["qa"].get("crossing_points",[])]
         else:
             qa_report["three_act"] = sequence.three_act(cim, materials, profile)
         checked, issues = sequence.source_check(cim, materials, profile)
@@ -136,6 +142,21 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
         for tier in ("verified", "inferred"):
             qa_report["relations_" + tier] = sum(r.get("confidence") == tier for r in cim["relations"])
     uncertainty = _uncertainty(materials, cim, coverage, fontset, export_checks, profile)
+    if grammar=="sequence" and qa_report.get("crossing_points"):
+        uncertainty.append(dict(item="routes",reason="line_crossings",
+            detail="相交处未标为接口，请按两条边的端点和线型复核各自去向。位置以页面左上角为原点，单位为磅。",
+            points=qa_report["crossing_points"]))
+    if profile.get("id") == "p1":
+        hypotheses = [r for r in cim["relations"] if r.get("direction") == "hypothesis"]
+        if hypotheses:
+            checked = _check_hypothesis_arrows(os.path.join(out_dir, "figure.svg"), hypotheses)
+            qa_report["hypothesis_arrows"] = checked
+            for item in checked:
+                if not item["ok"]:
+                    problem = dict(item, reason="hypothesis_arrow_missing")
+                    uncertainty.append(problem)
+                    val["issues"].append(problem)
+                    val["ok"] = False
     units = list(dict.fromkeys(n["unit"] for n in cim["numerics"] if n.get("unit") not in (None, "step")))
     qa_report["measurement_units"] = units
     if not units:
@@ -229,6 +250,37 @@ def _build_cim(profile, materials, work_dir, cim_path, stage, quiet):
         return sequence.extract(materials, profile)
     log("extracting CIM with rules", quiet)
     return cim_mod.extract_rules(materials, profile)
+
+
+def _check_hypothesis_arrows(path, links):
+    """Check the exported P1 paths, not just the requested relation styles."""
+    from lxml import etree
+    try:
+        tagged = etree.parse(path).xpath("//*[@data-el]")
+    except (OSError, etree.XMLSyntaxError):
+        tagged = []
+    elements = {n.get("data-el"): n for n in tagged}
+    def attached(point, node):
+        x,y = point
+        a,b,w,h = (float(node.get(k)) for k in ("x","y","width","height"))
+        return abs(max(a-x,x-a-w,b-y,y-b-h)) < .05
+    rows = []
+    for r in links:
+        key = "e_"+r["id"]
+        try:
+            line = elements[key]
+            points = [tuple(map(float,p.split(","))) for p in line.get("points","").split()]
+            tips = [tuple(float(elements[key+suffix].get(k)) for k in ("x1","y1"))
+                    for suffix in ("_o1","_o2")]
+            ok = (bool(line.get("stroke-dasharray")) and elements[key+"_lbl"].text == "?"
+                  and tips[0] == tips[1] == points[-1]
+                  and any(attached(points[0], n) for n in tagged if n.get("data-el")=="n_"+r["src"])
+                  and any(attached(points[-1], n) for n in tagged if n.get("data-el")=="n_"+r["dst"]))
+        except (ValueError, KeyError, TypeError, IndexError):
+            ok = False
+        rows.append(dict(item=r["id"], src=r["src"], dst=r["dst"], ok=ok,
+                         locator=r["evidence"]["locator"]))
+    return rows
 
 
 def _expand_unknown(cim: dict) -> None:
@@ -654,5 +706,10 @@ def guard(fn, profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
               "qa": {}, "sources": [], "_contract_report": {"covered": 0, "fallback": 0,
               "fields": len(case.get("output_contract") or []), "mapped": []}}
     explain(result, issue)
+    if profile.get("id") == "p1" and issue.code == "no_readable_material":
+        unresolved = case.get("output_contract") or []
+        for key in unresolved:
+            result.setdefault(key, {"status": "unresolved", "reason": issue.code})
+        result["_contract_report"]["unresolved"] = unresolved
     write_json(os.path.join(out_dir, "result.json"), result)
     return result

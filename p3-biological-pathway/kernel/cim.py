@@ -430,15 +430,38 @@ def _explicit_chain(sentence, declared):
     return result
 
 
-def _structural(sentence):
-    m = re.fullmatch(rf"({WORD})\s*(contains?|precedes?|包含|先于)\s*({WORD})[.。]?",sentence)
-    if m and m[1]!=m[3] and _named(m[1]) and _named(m[3]):
-        return (m[1],m[3]),"contains" if m[2] in ("contains","contain","包含") else "precedes",m[2],0,m.end(3),None
+def _structural_facts(sentence):
+    """Consume the complete clause before expanding a list of named children."""
+    m = re.fullmatch(rf"({WORD})\s*(contains?|consists?\s+of|precedes?|包含|包括|先于)\s*(.+?)[.。]?",sentence)
+    if not m:
+        return []
+    owner,verb,tail=m.groups()
+    kind="precedes" if verb in ("precedes","precede","先于") else "contains"
+    sep=r"(?:\s*[,，、]\s*(?:and\s+|以及|和|与)?|\s+and\s+|\s*(?:和|与|以及)\s*)"
+    children=re.split(sep,tail)
+    if not all(re.fullmatch(WORD,w) for w in children) or owner in children or len(set(children))!=len(children):
+        return []
+    if len(children)>1 and kind!="contains":
+        return []
+    # A fully symbolic list may include capitalized module identifiers that
+    # the prose parser normally treats as common words. Keep logical cues out.
+    terms = (owner,*children)
+    symbolic = (all(w.isupper() for w in terms) and any(_named(w) for w in terms)
+                and not set(terms).intersection({"OR","AND","NOT","NO","NOR","MAY","MIGHT","IF","IS","HAS"}))
+    if any(not (_named(w) or w in {"IN","OUT"} or
+                (symbolic and w.lower() in STOPWORDS and w.lower() not in NOUN_STOP)) for w in terms):
+        return []
+    return [((owner,w),kind,verb,0,m.end(3),None) for w in children]
+
+
+def _structure_labels(records):
+    return {label for sentence,_ in records for fact in _structural_facts(sentence)
+            for label in fact[0]}
 
 
 def _arguments(sentence, declared=(), *, chain=False, schematic=False):
-    if schematic and (fact := _structural(sentence)):
-        yield fact
+    if schematic and (facts := _structural_facts(sentence)):
+        yield from facts
         return
     if chain and re.search(r"[，,;]",sentence) and re.search(r"激活|抑制",sentence):
         if claims := _explicit_chain(sentence,declared):
@@ -711,11 +734,60 @@ def _resolve_polarities(cim):
     cim["relations"] = [r for r in cim["relations"] if r["id"] not in removed]
 
 
-def admit_relations(cim, materials):
+def _requests_hypothesis_arrow(work_order):
+    """Require a positive instruction linking unresolved routes to dashed arrows."""
+    if re.search(r"\bundirected\b|\b(?:no|without)\s+(?:any\s+)?arrowheads?\b|"
+                 r"无向|无箭头|不标方向|(?:勿|不要|禁止)(?:标示|表示|推断|标注)方向",work_order,re.I):
+        return False
+    requested = False
+    for clause in re.split(r"[.;!?。；！？\n]", work_order):
+        if not re.search(r"\bdashed\s+(?:open\s+)?arrows?\b|虚线(?:开放式|空心)?箭头", clause, re.I):
+            continue
+        if re.search(r"\b(?:not|never|no|avoid|without|omit|don't|optional|may|could|instead)\b|勿|不(?!确定)|禁止|避免|无需|无须", clause, re.I):
+            return False
+        topic = r"(?:unresolved|undetermined|uncertain|unconfirmed|unknown|hypothetical|proposed)"
+        mark = r"dashed\s+(?:open\s+)?arrows?"
+        if (re.search(rf"\b{topic}\s+(?:route|link|edge|path|relation(?:ship)?|direction|connection|feedback|hypothesis)s?\s+"
+                      rf"(?:(?:must|should)\s+)?(?:using|with|as|via|use|uses|be shown as|be drawn as)\s+(?:a\s+)?{mark}\b",clause,re.I)
+                or re.search(rf"\b(?:use|draw|show|add)\s+(?:a\s+)?{mark}\s+(?:for|to (?:show|mark|represent))\s+(?:the\s+)?{topic}\b",clause,re.I)
+                or re.search(r"(?:未定|未确定|不确定|待确认|待验证|假设)[^，,]{0,12}(?:用|为|画成)虚线(?:开放式|空心)?箭头|"
+                             r"用虚线(?:开放式|空心)?箭头(?:表示|标注|绘制)(?:未定|未确定|不确定|待确认|待验证|假设)",clause)):
+            requested = True
+    return requested
+
+
+def _hypothesis_verb(sentence, lhs, rhs):
+    """Only an explicit unresolved clause can orient the two named endpoints."""
+    text = sentence.rstrip(".。")
+    status = UNDETERMINED.pattern
+    a, b = re.escape(lhs), re.escape(rhs)
+    zh = re.fullmatch(rf"{a}\s*是否\s*(激活|抑制|触发|驱动)\s*{b}\s*[，,]?\s*(?:尚未确定|未确定|待确认|尚不清楚)",text)
+    if zh:
+        return zh[1]
+    clause = (re.fullmatch(rf"(?i:Whether)\s+(.+?)\s+(?:{status})", text)
+              or re.fullmatch(rf"(?i:It)\s+(?:{status})\s+whether\s+(.+)", text))
+    if not clause:
+        return None
+    direct = re.fullmatch(rf"{a}\s+([a-z]+)\s+{b}", clause[1])
+    passive = re.fullmatch(rf"{b}\s+(?:is|was|were|are)\s+([a-z]+)\s+by\s+{a}", clause[1])
+    if direct or passive:
+        word = (direct or passive)[1]
+        cue = VERB.fullmatch(word)
+        if (cue and cue.lastgroup in VERBS and cue.lastgroup not in ("binds","interacts","requires")
+                and (not passive or word.endswith("ed") or word=="driven")):
+            return word
+    return None
+
+
+def admit_relations(cim, materials, *, work_order=""):
     """Apply the same source-clause parser to resolved proposals before layout."""
     records = list(_sentence_records(materials))
+    directional = (cim.get("meta", {}).get("profile") == "p1"
+                   and _requests_hypothesis_arrow(work_order))
     nodes = {node["id"]: node for node in cim.get("entities", [])}
     declared = _declared_symbols(records)
+    explicit = _structure_labels(records) if cim.get("meta",{}).get("profile")=="p1" else set()
+    declared.update(explicit)
     counts = _phrase_counts({node.get("label") for node in nodes.values()}, records, declared)
     # Authored diagrams can name ordinary material participants (e.g. Hypoxia).
     # Require an independently anchored entity quote and repeated whole mentions.
@@ -726,8 +798,6 @@ def admit_relations(cim, materials):
                 and _mentioned(label, source.get("quote", "")) and evidence.verify(source, materials)["ok"]):
             pattern = _label_pattern(label)
             counts[label] = sum(len(pattern.findall(s)) for s, _ in records)
-    explicit = {label for sentence,_ in records if (fact := _structural(sentence))
-                for label in fact[0]} if cim.get("meta",{}).get("profile")=="p1" else set()
     admitted = {key for key, node in nodes.items() if counts.get(node.get("label"), 0) >= 2
                 or (node.get("label") in explicit and counts.get(node["label"]))}
     cim["entities"] = [nodes[key] for key in nodes if key in admitted]
@@ -752,6 +822,7 @@ def admit_relations(cim, materials):
             and all(isinstance(anchor.get(k), int) for k in ("char_start", "char_end"))
         ) else {}
         verb = None
+        hypothesis = None
         plausible = False
         if res.get("ok") and src != dst:
             start, end = res["char_start"], res["char_end"]
@@ -768,6 +839,9 @@ def admit_relations(cim, materials):
                     plausible = _supports_inference(quote, lhs, rhs)
             if bounded and len(window) == 1:
                 sent, offset = window[0]
+                if (directional and quote == sent and anchor.get("match") in (None, "exact")
+                        and start == offset and end == offset+len(sent)):
+                    hypothesis = _hypothesis_verb(sent, lhs, rhs)
                 for pair, kind, word, first, last, condition in _arguments(sent, declared, chain=cim.get("meta",{}).get("profile")=="p3", schematic=cim.get("meta",{}).get("profile")=="p1"):
                     if (kind not in VERBS and kind not in ("contains","precedes")) or not start <= offset + first < offset + last <= end:
                         continue
@@ -793,12 +867,19 @@ def admit_relations(cim, materials):
                             rel["type"] = kind
                             rel["polarity"] = "-" if kind in ("inhibits", "degrades") else "+"
                             rel.pop("direction", None)
-        if verb is None and not plausible:
+        if verb is None and not plausible and not hypothesis:
             _reject(cim, lhs, rhs, {**anchor, "quote": quote or rel.get("quote", "")},
                     item=rel.get("id"), type=rel.get("type"))
             continue
         rel.update(quote=quote, evidence_state="anchored")
-        if verb and rel.get("confidence") != "inferred":
+        if hypothesis:
+            rel.update(type="unknown", confidence="inferred", direction="hypothesis",
+                       polarity="?", verb=hypothesis)
+            _flag_inferred(cim, rel, lhs, rhs)
+            rel["cue"] = hypothesis
+            cim["uncertainty"][-1].update(direction="hypothesis", cue=hypothesis,
+                detail="箭头只表示原文提出的假设方向，作用尚未证实。")
+        elif verb and rel.get("confidence") != "inferred":
             rel.update(confidence="verified", verb=verb)
             rel.pop("direction", None)
         else:
@@ -817,14 +898,121 @@ def admit_relations(cim, materials):
                 cim["uncertainty"][-1]["proposed_type"] = rel["proposed_type"]
         accepted.append(rel)
     cim["relations"] = accepted
+    if cim.get("meta", {}).get("profile") == "p1":
+        _quarantine_order_cycles(cim, records)
+        _schematic_readings(cim, materials)
     if cim.get("meta",{}).get("profile")=="p3" and cim["meta"].get("producer")=="extract_rules":
         _merge_declared_aliases(cim,records)
-        _resolve_polarities(cim)
     if cim.get("meta",{}).get("profile") in ("p1","p3"):
         _annotate_symbols(cim,records)
+    # Resolve duplicates only after the drawing has distinct location-specific nodes.
+    if cim.get("meta",{}).get("profile")=="p3" and cim["meta"].get("producer")=="extract_rules":
+        _resolve_polarities(cim)
     for number in cim.get("numerics", []):
         if number.get("entity") in nodes and number["entity"] not in admitted:
             number["entity"] = None
+
+
+def _quarantine_order_cycles(cim, records):
+    """An edge of a strict order is contradictory iff its target reaches its source."""
+    # The clause parser never emits a self-link, but the contradiction still
+    # matters when a document also contains other, valid relations.
+    for text, anchor in records:
+        loop = re.fullmatch(rf"({WORD})\s*(precedes?|先于)\s*\1[.。]?", text)
+        if loop:
+            note = dict(reason="precedes_cycle", item=loop[1], evidence=anchor)
+            if note not in cim.setdefault("uncertainty", []):
+                cim["uncertainty"].append(note)
+    for kind in ("precedes", "contains"):
+        edges = [r for r in cim["relations"] if r["type"] == kind and r["confidence"] == "verified"]
+        adj = {}
+        for r in edges:
+            adj.setdefault(r["src"], set()).add(r["dst"])
+        def cyclic(r):
+            stack, seen = [r["dst"]], set()
+            while stack:
+                key = stack.pop()
+                if key == r["src"]:
+                    return True
+                if key not in seen:
+                    seen.add(key)
+                    stack.extend(adj.get(key, ()))
+            return False
+        excluded = [r for r in edges if cyclic(r)]
+        if excluded:
+            cim.setdefault("uncertainty", []).append(dict(
+                reason=kind+"_cycle", item=[r["id"] for r in excluded], excluded=excluded))
+            cim["relations"] = [r for r in cim["relations"] if r not in excluded]
+
+
+# Direct, single-entity readings. Keep precision, unit case and condition from the source.
+_READING = re.compile(
+    rf"({WORD})(?:\s+(?:outputs?|expression (?:was|is)|has (?:a |an )?(?:delay|latency|duration|mass|volume|reading) of|"
+    r"(?:delay|latency|duration|mass|volume|reading) (?:was|is|=))\s*|"
+    r"\s*(?:的)?(?:延时|延迟|时延|持续时间|读数|质量|体积|输出)(?:为|是|=)\s*)"
+    r"([+−-]?\d+(?:\.\d+)?)(?:\s*|-(?=fold))"
+    r"(ns|µs|μs|us|ms|s|min|h|d|毫秒|秒|分钟|小时|mg|g|kg|mL|ml|L|µL|μL|uL|fold|%|°C|mM|µM|μM|nM|mV|V|Hz|kHz|MHz|nm|mm|cm|m)"
+    rf"(?: in condition ({WORD}))?[.。]?"
+)
+
+
+def _collect_readings(cim, records):
+    """General extraction deduplicates globally. Retain equal readings on distinct entities."""
+    labels = {e["label"] for e in cim["entities"]}
+    direct = [(m, anchor) for text, anchor in records
+              if (m := _READING.fullmatch(text)) and m[1] in labels]
+    if not direct:
+        return
+    numbers = cim["numerics"]
+    numbers[:] = [n for n in numbers if not any(
+        n["source"]["locator"] == a["locator"] and n["source"]["char_start"] <= a["char_start"]
+        and n["source"]["char_end"] >= a["char_end"] and n["value"] == m[2]
+        and n["unit"] == m[3] for m, a in direct)]
+    seen = set()
+    for m, anchor in direct:
+        if m.groups() not in seen:
+            numbers.append(dict(value=m[2], unit=m[3], source=anchor, evidence_state="anchored"))
+            seen.add(m.groups())
+    for i, n in enumerate(numbers, 1):
+        n["id"] = _nid(i)
+
+
+def _schematic_readings(cim, materials):
+    nodes = {e["label"]: e["id"] for e in cim["entities"]}
+    numbers = cim.setdefault("numerics", [])
+    notes = cim.setdefault("uncertainty", [])
+    for n in numbers:
+        n.pop("display_text", None)
+        source = n.get("source") or {}
+        quote = source.get("quote", "")
+        value, unit = str(n.get("value", "")), n.get("unit") or ""
+        owner = n.get("entity")
+        direct = _READING.fullmatch(quote)
+        if direct and direct[1] in nodes and not owner:
+            owner = nodes[direct[1]]
+        if not owner:
+            continue  # unassigned background numbers remain source records
+        mentioned = [key for label, key in nodes.items() if _mentioned(label, quote)]
+        grounded = (mentioned == [owner] and evidence.verify(source, materials)["ok"]
+                    and source.get("match") != "normalized" and value and unit)
+        if direct:
+            grounded = (grounded and nodes.get(direct[1]) == owner
+                        and (value, unit) == direct.group(2, 3)
+                        and (not n.get("condition") or n["condition"] == direct[4]))
+            if grounded:
+                n.update(entity=owner, condition=direct[4])
+        token = re.escape(value) + (r"(?:\s*|-)" if unit == "fold" else r"\s*") + re.escape(unit)
+        if unit in ("P", "n"):
+            token = re.escape(unit) + r"\s*" + re.escape(n.get("operator") or "=") + r"\s*" + re.escape(value)
+        match = direct or re.search(r"(?<![\w.^+−-])" + token + r"(?!\w|\.\d)", quote)
+        if not grounded or not match or (not direct and (
+                re.search(r"\b(?:not|may|might|whether|unknown)\b|[?？]|可能|未确定|并非", quote, re.I)
+                or (n.get("condition") and n["condition"] not in quote))):
+            notes.append(dict(reason="measurement_not_grounded", item=n.get("id"),
+                              entity=owner, value=value, unit=unit, evidence=source))
+            continue
+        label = quote[direct.start(2):direct.end(3)] if direct else match[0]
+        n["display_text"] = label + (" (" + n["condition"] + ")" if n.get("condition") else "")
 
 
 def _annotate_symbols(cim, records):
@@ -833,7 +1021,11 @@ def _annotate_symbols(cim, records):
     notes = cim.setdefault("uncertainty",[])
     for sentence, anchor in records:
         if p3:
-            move = re.fullmatch(rf"({WORD})(?: translocates to (?:the )?nucleus|\s*入核)[.。]?",sentence)
+            destination=r"(?:translocates (?:to|into) (?:the )?nucleus|enters the nucleus|入核|进入细胞核|(?:转移|转位)(?:至|到)细胞核)"
+            move = re.fullmatch(rf"({WORD})\s*{destination}[.。]?",sentence)
+            ambiguous = re.fullmatch(rf"({WORD})\s*(?:可能|或许|疑似|尚不清楚是否|是否)\s*{destination}[.。?？]?",sentence)
+            if ambiguous and ambiguous[1] in nodes:
+                notes.append(dict(reason="unresolved_transition",item=nodes[ambiguous[1]]["id"],evidence=anchor))
             if move and move[1] in nodes:
                 node = nodes[move[1]]
                 state_id = node["id"]+"_nucleus"
@@ -867,7 +1059,7 @@ def _annotate_symbols(cim, records):
             for label,color in re.findall(rf"\b({WORD})\s+#([A-Fa-f0-9]{{6}})\b",sentence):
                 if label in nodes and re.search(r"colou?rs?|颜色",sentence,re.I):
                     nodes[label].update(kind=label,encoding_color="#"+color,color_source=anchor)
-    for n in cim.get("numerics",[]):
+    for n in cim.get("numerics",[]) if p3 else ():
         text = (n.get("source") or {}).get("quote","")
         m = re.fullmatch(rf"({WORD})\s+(?:outputs?|expression (?:was|is))\s+(\d+(?:\.\d+)?)[ -]?(fold|mL)(?: in condition ({WORD}))?[.]?",text)
         if m and m[1] in nodes and (str(n.get("value")),n.get("unit"))==(m[2],m[3]):
@@ -998,6 +1190,8 @@ def extract_rules(materials: dict, profile: dict) -> dict:
 
     records = list(_sentence_records(materials))
     declared = _declared_symbols(records)
+    if profile.get("id")=="p1":
+        declared.update(_structure_labels(records))
     counts = Counter()
     anchors, facts, undetermined = {}, {}, []
     zone_votes = {}
@@ -1130,6 +1324,8 @@ def extract_rules(materials: dict, profile: dict) -> dict:
             cim.setdefault("uncertainty", []).append({"reason": reason, "quote": sent,
                                                        "locator": anchor["locator"]})
     cim["numerics"] = _extract_numerics(materials)
+    if profile.get("id") == "p1":
+        _collect_readings(cim, records)
     zones, seen_z = [], set()
     for _pat, zone in zone_rules:
         if zone not in seen_z:
@@ -1265,6 +1461,9 @@ def _norm_unit(unit: str) -> str:
 # --------------------------------------------------------------- validation
 def validate(cim: dict, materials: dict, profile: dict) -> dict:
     issues, warnings = [], []
+    if profile.get("id") == "p1":
+        issues.extend(u for u in cim.get("uncertainty", []) if u.get("reason") in (
+            "precedes_cycle", "contains_cycle", "measurement_not_grounded"))
     if profile.get("id") in ("p1","p3"):
         issues.extend(u for u in cim.get("uncertainty",[]) if u.get("reason") in ("dependency_conflict","undirected_association","unresolved_transition"))
     if profile.get("id")=="p3":
@@ -1345,6 +1544,9 @@ def relation_table(cim: dict) -> list[dict]:
                 rows[-1]["关系"] = "%s ? %s" % (label[r["src"]], label[r["dst"]])
         if r.get("direction") == "undetermined":
             rows[-1]["方向"] = "未确定"
+        elif cim.get("meta", {}).get("profile")=="p1" and r.get("direction")=="hypothesis":
+            pathway = f'{label[r["src"]]} → {label[r["dst"]]}'
+            rows[-1].update(关系=f'{pathway} ?（假设）', 方向=f'假设方向 {pathway}（未证实）')
         if r.get("confidence") == "inferred" and r.get("cue"):
             rows[-1]["原文线索"] = r["cue"]
         elif r.get("verb"):

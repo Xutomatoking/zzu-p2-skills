@@ -21,7 +21,7 @@ def svg_check(path: str, scene: dict) -> dict:
     cim_tagged = root.xpath("//*[@data-cim]")
     expected = sum(1 for i in scene["items"] if i["t"] == "text")
     widths = root.get("width") or ""
-    return {
+    result = {
         "file": os.path.basename(path), "bytes": os.path.getsize(path),
         "text_elements": len(texts), "expected_text_elements": expected,
         "text_editable_ratio": round(len(texts) / expected, 3) if expected else 1.0,
@@ -36,6 +36,13 @@ def svg_check(path: str, scene: dict) -> dict:
             "layered": len(groups) >= 3,
         },
     }
+    if scene.get("meta", {}).get("profile") == "p1":
+        required = scene["meta"].get("required_readings", {})
+        actual = {(n.get("data-cim"), n.text) for n in texts}
+        missing = [key for key, label in required.items() if (key, label) not in actual]
+        result["missing_readings"] = missing
+        result["checks"]["readings_match_source"] = not missing
+    return result
 
 
 def pdf_check(info: dict, scene: dict, expected_mm: tuple) -> dict:
@@ -119,6 +126,18 @@ def scan_text_present(pdf_text: str, scene: dict, min_ratio: float = 0.5) -> dic
             expected |= toks(item["s"])
     got = toks(pdf_text or "")
     hit = len(expected & got)
-    return {"expected_tokens": len(expected), "found_tokens": hit,
+    result = {"expected_tokens": len(expected), "found_tokens": hit,
             "ratio": round(hit / len(expected), 3) if expected else 1.0,
             "ok": (hit / len(expected) if expected else 1.0) >= min_ratio}
+    if scene.get("meta", {}).get("profile") == "p1":
+        from collections import Counter
+        lines = Counter(" ".join(line.split()) for line in (pdf_text or "").splitlines())
+        missing = []
+        for key, label in scene["meta"].get("required_readings", {}).items():
+            normalized = " ".join(label.split())
+            lines[normalized] -= 1
+            if lines[normalized] < 0:
+                missing.append(key)
+        result["missing_readings"] = missing
+        result["ok"] = result["ok"] and not missing
+    return result

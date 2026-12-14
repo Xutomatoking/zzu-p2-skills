@@ -132,10 +132,12 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     if profile.get("id") in ("p1","p3"):
         for n in cim.get("numerics",[]):
             node = nodes.get(n.get("entity"))
-            if node and n.get("unit") in ("fold","mL") and n.get("value"):
+            label = n.get("display_text") if profile.get("id") == "p1" else None
+            if profile.get("id") == "p3" and n.get("unit") in ("fold","mL") and n.get("value"):
                 label = str(n["value"])+("-fold" if n["unit"]=="fold" else " mL")
                 if n.get("condition"):
                     label += " ("+n["condition"]+")"
+            if node and label:
                 pt = float(typ["note"])
                 height = engine.line_height(pt,1.25)
                 node.setdefault("measurements",[]).append(dict(id=n["id"],s=label,size=pt,height=height))
@@ -233,8 +235,17 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         if best:
             _, by_rank, col_w, band_h, total_w, total_h = best
 
+    base_height = total_h
     # Reuse spare height after folding dense ranks, keeping arrowheads away
     # from the horizontal tracks that cross between compartment bands.
+    if profile.get("id") == "p1" and zones_present and total_h < avail_h:
+        # Leave room above the nodes for zone names, return tracks and bar tips.
+        band_pad += min((avail_h-total_h)/len(zones_present), max(0, 50-band_pad))
+        col_w, band_h, total_w, total_h = measure(by_rank)
+        gaps = sum(max(0, len(row_heights(by_rank, z))-1) for z in zones_present) + len(zones_present)-1
+        if gaps:
+            gap_y += min(max(0, avail_h-total_h)/gaps, 18)
+            col_w, band_h, total_w, total_h = measure(by_rank)
     if profile.get("id") == "p3" and len(zones_present) > 1 and total_h < avail_h:
         band_pad += min((avail_h-total_h)/len(zones_present), max(0,20-band_pad))
         col_w, band_h, total_w, total_h = measure(by_rank)
@@ -250,6 +261,8 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         cursor += col_w[r] + gap_x
     usable_w = cursor - gap_x + gutter
     y_band = y0
+    if profile.get("id") == "p1":
+        y_band += max(0, avail_h-total_h)/2
     bands = []
     for z in zones_present:
         h = band_h[z]
@@ -285,11 +298,15 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
                            nodes[i]["x"] + nodes[i]["w"], nodes[i]["y"] + nodes[i]["h"]]
 
     edges = route_all(relations, nodes, rank, profile, bounds=(x0, y0, x1, y1))
+    if profile.get("id") == "p1":
+        # Prefer tracks within the diagram instead of detours to the page edge.
+        limit = min(y1, y0 + (avail_h+total_h)/2)
+        _separate_routes(edges, relations, nodes, (x0, max(y0,limit-total_h), x1, limit), schematic=True)
     if profile.get("id") == "p3":
         _separate_routes(edges, relations, nodes, (x0, y0, x1, y1))
     return {"nodes": list(nodes.values()), "edges": edges, "bands": bands,
             "rank": rank, "area": [x0, y0, x1, y1],
-            "needed_height": round(total_h, 2),
+            "needed_height": round(base_height if profile.get("id") == "p1" else total_h, 2),
             "overflow": {"width": max(0.0, total_w - avail_w),
                          "height": max(0.0, total_h - avail_h),
                          "shrink": round(size_scale, 3)}}
@@ -435,7 +452,7 @@ def _bend_collision(s,t):
     return any((x-u)**2 + (y-v)**2 < 16 for x,y in (s[:2],s[2:]) for u,v in (t[:2],t[2:]))
 
 
-def _separate_routes(edges, relations, nodes, bounds):
+def _separate_routes(edges, relations, nodes, bounds, schematic=False):
     """Choose orthogonal candidates with free ports and clear node interiors."""
     links = {r["id"]: r for r in relations}
     occupied, ports = [], []
@@ -445,17 +462,22 @@ def _separate_routes(edges, relations, nodes, bounds):
         link = links[edge["cim"]]
         return nodes[link["src"]]["box"], nodes[link["dst"]]["box"]
 
-    def candidates(box):
+    def candidates(box, paired):
         x, y, u, v = box
         cx, cy = (x+u)/2, (y+v)/2
-        for delta in (0, -8, 8):
+        if schematic:
+            cx, cy = round(cx, 2), round(cy, 2)
+        # A pair of parallel links needs two clear ports even on a short box.
+        offsets = (-3.7, 3.7, 0, -8, 8) if paired and v-y >= 14.5 else (0, -8, 8)
+        for delta in offsets:
             for a, b, dx, dy in ((x, cy+delta, -1, 0), (u, cy+delta, 1, 0),
                                  (cx+delta, y, 0, -1), (cx+delta, v, 0, 1)):
-                if delta and (dx and v-y < 22 or dy and u-x < 22):
+                if abs(delta) == 8 and (dx and v-y < 22 or dy and u-x < 22):
                     continue
                 if not (left <= a+6*dx <= right and top <= b+6*dy <= bottom):
                     continue
-                yield (a, b), (dx, dy), sum((a-i)**2+(b-j)**2 < 49 for i,j in ports)*50000 + abs(delta)
+                penalty = 10 if paired and not delta else abs(delta)
+                yield (a, b), (dx, dy), sum((a-i)**2+(b-j)**2 < 49 for i,j in ports)*50000 + penalty
 
     def paths(a, b, p, q):
         x, y = a
@@ -497,9 +519,11 @@ def _separate_routes(edges, relations, nodes, bounds):
     def route(edge):
 
         source, target = ends(edge)
+        paired = schematic and any(other is not edge and ends(other) in (
+            (source, target), (target, source)) for other in edges)
         best, choice = float("inf"), edge["pts"]
-        for a, p, cost in candidates(source):
-            for b, q, penalty in candidates(target):
+        for a, p, cost in candidates(source, paired):
+            for b, q, penalty in candidates(target, paired):
                 if cost + penalty >= best:
                     continue
                 for path in paths(a,b,p,q):
@@ -602,7 +626,8 @@ def geometry_qa(panel: dict, canvas: tuple, margins: float) -> dict:
                  if n["box"][0] < -0.5 or n["box"][1] < -0.5
                  or n["box"][2] > canvas[0] + 0.5 or n["box"][3] > canvas[1] + 0.5]
     overflow = [n["id"] for n in nodes if n.get("overflow")]
-    crossings = _count_crossings(panel["edges"])
+    hits = _crossing_points(panel["edges"])
+    crossings = len(hits)
     ports, tracks = [], []
     for e in panel["edges"]:
         if not e.get("routed"):
@@ -631,7 +656,7 @@ def geometry_qa(panel: dict, canvas: tuple, margins: float) -> dict:
             if b[1] < band["y"] - 1.0 or b[3] > band["y"] + band["h"] + 1.0:
                 outside.append(n["id"])
     return {"overlaps": overlaps, "offcanvas": offcanvas, "text_overflow": overflow,
-            "edge_crossings": crossings, "min_font_pt": round(min_pt, 2),
+            "edge_crossings": crossings, "crossing_points":hits, "min_font_pt": round(min_pt, 2),
             "outside_band": outside, "clamped": [n["id"] for n in nodes if n.get("clamped")],
             "node_count": len(nodes), "edge_count": len(panel["edges"])}
 
@@ -642,34 +667,40 @@ def _segments(edge: dict):
         yield (pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
 
 
-def _count_crossings(edges: list[dict]) -> int:
-    segs = []
-    for e in edges:
-        for s in _segments(e):
-            segs.append((e["id"], s))
-    count = 0
-    for i in range(len(segs)):
-        for j in range(i + 1, len(segs)):
-            if segs[i][0] == segs[j][0]:
+def _crossing_points(edges):
+    segments=[(e["id"],s) for e in edges for s in _segments(e)]
+    results=[]
+    for i,(first,s) in enumerate(segments):
+        for second,t in segments[i+1:]:
+            if first==second:
                 continue
-            if _intersect(segs[i][1], segs[j][1]):
-                count += 1
-    return count
+            point=_crossing_point(s,t)
+            if point is not None:
+                results.append(dict(edges=[first,second],point_pt=[round(k,4) for k in point]))
+    return results
 
 
-def _intersect(a, b) -> bool:
-    ax1, ay1, ax2, ay2 = a
-    bx1, by1, bx2, by2 = b
-    a_h = abs(ay1 - ay2) < 0.5
-    b_h = abs(by1 - by2) < 0.5
-    if a_h and b_h:
-        return False
-    if not a_h and not b_h:
-        return False
-    if a_h:
-        hy, hx1, hx2 = ay1, min(ax1, ax2), max(ax1, ax2)
-        vx, vy1, vy2 = bx1, min(by1, by2), max(by1, by2)
-    else:
-        hy, hx1, hx2 = by1, min(bx1, bx2), max(bx1, bx2)
-        vx, vy1, vy2 = ax1, min(ay1, ay2), max(ay1, ay2)
-    return hx1 + 0.5 < vx < hx2 - 0.5 and vy1 + 0.5 < hy < vy2 - 0.5
+def _count_crossings(edges):
+    return len(_crossing_points(edges))
+
+
+def _crossing_point(a,b):
+    """Interior intersection in page coordinates, excluding shared endpoints."""
+    x,y,end_x,end_y=a
+    u,v,last_u,last_v=b
+    dx,dy=end_x-x,end_y-y
+    du,dv=last_u-u,last_v-v
+    det=dx*dv-dy*du
+    if abs(det)<1e-10:
+        return None
+    t=((u-x)*dv-(v-y)*du)/det
+    k=((u-x)*dy-(v-y)*dx)/det
+    if not (0<t<1 and 0<k<1):
+        return None
+    if min(t,1-t)**2*(dx*dx+dy*dy)<=.25 or min(k,1-k)**2*(du*du+dv*dv)<=.25:
+        return None
+    return x+t*dx,y+t*dy
+
+
+def _intersect(a,b):
+    return _crossing_point(a,b) is not None

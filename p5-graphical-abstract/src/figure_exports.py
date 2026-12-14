@@ -113,6 +113,131 @@ def simple_svg(raw):
     return etree.tostring(root)
 
 
+def _property(node, name, default=""):
+    for parent in (node, *node.iterancestors()):
+        for rule in reversed(parent.get("style","").split(";")):
+            key, _, value = rule.partition(":")
+            if key.strip().lower() == name:
+                return value.strip()
+        if name in parent.attrib:
+            return parent.get(name)
+    return default
+
+
+def _family(node):
+    return _property(node,"font-family").split(",")[0].strip(" \"'")
+
+
+def _spans(page):
+    # Include text outside the page. Default clipping could hide the overflow.
+    blocks = page.get_text("dict",clip=fitz.INFINITE_RECT(),flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
+    return [span for block in blocks for line in block.get("lines",[]) for span in line["spans"]]
+
+
+def _arial_file():
+    candidates = [Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts/arial.ttf",
+                  Path("/Library/Fonts/Arial.ttf"),Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
+                  Path("/usr/share/fonts/truetype/msttcorefonts/Arial.ttf")]
+    return next((p for p in candidates if p.is_file()),None)
+
+
+def _arial_pdf(prepared, original):
+    """Only restore plain labels when the renderer's original anchors and layers are verifiable."""
+    path = _arial_file()
+    if not path:
+        return None
+    root = etree.fromstring(prepared,etree.XMLParser(resolve_entities=False,no_network=True))
+    nodes = root.xpath("//*[local-name()='text']")
+    old = _spans(original)
+    if not nodes or len(old)!=len(nodes) or len(nodes)>256:
+        return None
+    font = fitz.Font(fontfile=str(path))
+    if (font.name not in ("Arial","Arial Regular","ArialMT") or font.flags.get("never-embed")
+            or not font.flags.get("embed",True)):
+        return None
+    # Rendering the same paths without text allows native TrueType embedding.
+    # Reject a change of paint order if any later artwork could cover a label.
+    log = original.get_bboxlog()
+    traces = original.get_texttrace()
+    if "".join(chr(c[0]) for t in traces for c in t["chars"])!="".join(s["text"] for s in old):
+        return None
+    order = [trace["seqno"] for trace in traces for _ in trace["chars"]]
+    labels, offset = [], 0
+    for node, span in zip(nodes,old):
+        text = node.text or ""
+        anchor = {"start":0,"middle":.5,"end":1}.get(_property(node,"text-anchor","start"))
+        if (len(node) or not text or text!=span["text"] or not text.isascii() or anchor is None
+                or _family(node).lower()!="arial" or _property(node,"font-weight","normal") not in ("400","normal")
+                or _property(node,"font-style","normal")!="normal" or span.get("alpha",255)!=255
+                or _property(node,"stroke","none")!="none" or any(_property(node,k) for k in
+                    ("transform","textLength","rotate","writing-mode","letter-spacing","word-spacing","style"))):
+            return None
+        if not all(font.has_glyph(ord(c)) for c in text):
+            return None
+        x,y = span["origin"]
+        size = span["size"]
+        box = fitz.Rect(span["bbox"])
+        width = font.text_length(text,fontsize=size)
+        x += anchor*(box.width-width)
+        new = fitz.Rect(x,y-size*font.ascender,x+width,y-size*font.descender)
+        area = new | box
+        if (not original.rect.contains(area) or any(area.intersects(row[-1]) for row in labels)
+                or any(area.intersects(bounds) for kind,bounds in log[order[offset]+1:] if not kind.endswith("text"))):
+            return None
+        labels.append((text,(x,y),size,fitz.sRGB_to_pdf(span["color"]),area))
+        offset += len(text)
+        node.getparent().remove(node)
+    with fitz.open(stream=etree.tostring(root),filetype="svg") as art, fitz.open(
+            stream=art.convert_to_pdf(),filetype="pdf") as dest:
+        page = dest[0]
+        def shapes(p):
+            return [{k:v for k,v in row.items() if k!="seqno"} for row in p.get_drawings()]
+        if original.rect!=page.rect or shapes(original)!=shapes(page):
+            return None
+        # A label may sit on a solid panel. Reject crossings of a panel edge,
+        # axis, line or other contrasting graphic, even for the wider typeface.
+        for *_,area in labels:
+            if not page.get_pixmap(clip=area).is_unicolor:
+                return None
+        for text,origin,size,color,_ in labels:
+            # Plain ASCII is deliberate. Identity-H can map Arial's ordinary
+            # space back to U+00A0, which would alter the extracted labels.
+            page.insert_text(origin,text,fontfile=str(path),fontname="SourceArial",fontsize=size,color=color,set_simple=1)
+        dest.subset_fonts()
+        actual = _spans(page)
+        if len(actual)!=len(labels):
+            return None
+        for before,span,(text,origin,size,_,area) in zip(old,actual,labels):
+            if (span["text"]!=text or math.dist(span["origin"],origin)>.02 or abs(span["size"]-size)>.02
+                    or span["color"]!=before["color"] or not page.rect.contains(span["bbox"])
+                    or not (area+(-.25,-.25,.25,.25)).contains(span["bbox"])):
+                return None
+        return dest.tobytes(garbage=4,deflate=True)
+
+
+def _font_audit(svg,page):
+    root = etree.parse(str(svg),etree.XMLParser(resolve_entities=False,no_network=True))
+    nodes = root.xpath("//*[local-name()='text']")
+    requested = sorted({_family(n) for n in nodes if _family(n)})
+    fonts = page.get_fonts()
+    actual = sorted({row[3].split("+")[-1] for row in fonts})
+    embedded = sorted({row[3].split("+")[-1] for row in fonts if page.parent.extract_font(row[0])[3]})
+    def regular(name):
+        return re.sub(r"(regular|mt)$","","".join(name.lower().split()))
+    missing = [f for f in requested if not any(regular(f)==regular(name) for name in embedded)]
+    spans = _spans(page)
+    outside = [s["text"] for s in spans if not page.rect.contains(s["bbox"])]
+    raw = "".join("".join(s["text"] for s in spans).split())
+    unreadable = [n.get("id") or n.text for n in nodes if n.text and not len(n) and "".join(n.text.split()) not in raw]
+    audit = dict(requested=requested,actual=actual,embedded=embedded,unmatched=missing,
+                 outside_page=outside,unreadable=unreadable,checked_spans=len(spans),
+                 review_required=bool(missing or outside or unreadable))
+    if missing:
+        audit["warning"]=(f"未核实嵌入原稿字体 {', '.join(missing)}。PDF 实际字体为 {', '.join(actual) or '未知'}，"
+                          "请复核字体替代及文字边界。")
+    return audit
+
+
 def vector_pdf(svg, output, width, height):
     if shutil.which("rsvg-convert"):
         subprocess.run(["rsvg-convert", "--format", "pdf", "--output", str(output), str(svg)],
@@ -133,11 +258,17 @@ def vector_pdf(svg, output, width, height):
         prepared = None
     if prepared:
         with fitz.open(stream=prepared, filetype="svg") as source:
-            with fitz.open(stream=source.convert_to_pdf(), filetype="pdf") as raw, fitz.open() as target:
+            data = source.convert_to_pdf()
+            with fitz.open(stream=data,filetype="pdf") as base:
+                try:
+                    candidate = _arial_pdf(prepared,base[0])
+                except (ValueError, RuntimeError, OSError, AttributeError, TypeError):
+                    candidate = None
+            with fitz.open(stream=candidate or data, filetype="pdf") as raw, fitz.open() as target:
                 target.new_page(width=width, height=height).show_pdf_page(
                     fitz.Rect(0, 0, width, height), raw, 0)
                 target.save(output)
-        return "pymupdf-simple-svg"
+        return "pymupdf-simple-svg+arial" if candidate else "pymupdf-simple-svg"
     browser = chromium()
     if not browser:
         raise ValueError("Install librsvg (rsvg-convert) or Chromium to export SVG markers and dashed lines.")
@@ -179,6 +310,7 @@ def export(svg, dpi):
         if not page.get_drawings() and not page.get_text().strip():
             raise ValueError("PDF lacks vector paths; inspect or rerender the source drawing")
         return {"renderer": renderer, "dpi": dpi, "pixels": list(img.size),
+                "pdf_font_audit": _font_audit(svg,page),
                 "pdf_page_pt": list(page.rect)[2:], "pdf_vector_paths": len(page.get_drawings()),
                 "pdf_text_chars": len(page.get_text().strip()), "pdf_fonts": len(page.get_fonts()),
                 "pdf_embedded_fonts": sum(bool(doc.extract_font(f[0])[3]) for f in page.get_fonts())}
