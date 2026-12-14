@@ -91,6 +91,22 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
 
     constraints = case.get("constraints") or {}
     title = case.get("title")
+    if not title and profile.get("id") in ("p1", "p4"):
+        # Only an actual heading may supply the title. A paragraph can be a
+        # connection record and must not be truncated into a purported title.
+        title = next((b["text"].strip() for _, b in mat_mod.all_blocks(materials)
+                      if b.get("kind") == "heading" and b["text"].strip()), None)
+        if not title:
+            chinese = any("\u4e00" <= c <= "\u9fff" for c in
+                          task + "".join(e["label"] for e in cim["entities"]))
+            if profile["id"] == "p4":
+                title = "实验装置连接图" if chinese else "Apparatus connections"
+            else:
+                types = {r.get("type") for r in cim["relations"]}
+                if {"precedes", "contains"} <= types:
+                    title = "模块层级与先后顺序" if chinese else "Module hierarchy and sequence"
+                else:
+                    title = "科研示意图" if chinese else "Scientific schematic"
     if not title and profile.get("fallback_title"):
         title = next((b["text"] for _, b in mat_mod.all_blocks(materials)
                       if b["kind"]=="heading" and 0<len(b["text"].strip())<=36),profile["fallback_title"])
@@ -221,6 +237,7 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
     if issue:
         result["status"] = sc["status"] = status = "partial"
     explain(result, issue, hint=_status_hint(result, cim, coverage, geo, profile))
+    selfcheck.reconcile(sc,result)
     _write_figure_outputs(out_dir, work_dir, result, scene, materials, cim, fontset, sc,
                           previews, profile, t0)
     log("done: status=%s, %.1fs, out=%s" % (status, time.time() - t0, out_dir), quiet)
@@ -550,25 +567,28 @@ def _write_figure_outputs(out_dir, work_dir, result, scene, materials, cim, font
 def _caption_md(cim, scene, qa):
     units = qa["measurement_units"]
     caption = ["# " + scene["meta"]["title"], ""]
+    labels = {}
     if binding := qa.get("data_binding"):
         groups = list(dict.fromkeys(mark["group"] for mark in binding["marks"]))
         caption += ["Mean fold change for " + ", ".join(groups) + " by " +
                     " / ".join(binding["categories"]) + ". Error bars show one standard deviation.", ""]
     elif sequence := qa.get("step_sequence"):
+        labels = {s["id"]: (f"{s['label']} (ID {s['device_id']})" if s.get("device_id") else s["label"])
+                  for s in sequence["steps"]}
+        phases = {e["id"]: e.get("phase_id") for e in cim["entities"]}
         for phase_id,data in sorted(sequence.get("phases",{}).items()):
-            caption.append(f"- Phase {phase_id} · {data['name']} — "+", ".join(data["members"]))
+            members = [name for key, name in labels.items() if phases[key] == phase_id]
+            caption.append(f"- Phase {phase_id} · {data['name']} — "+", ".join(members))
         if any(r.get("from_port") for r in sequence["links"]):
-            labels = {step["id"]:step["label"] for step in sequence["steps"]}
             for i,r in enumerate(sequence["links"],1):
                 caption.append(f"- R{i} {labels[r['src']]} {r.get('from_port','')} → {labels[r['dst']]} {r.get('to_port','')} ({r['flow']})")
             caption.append("")
         elif sequence.get("topology") == "branched":
-            labels = {step["id"]: step["label"] for step in sequence["steps"]}
             caption.extend(f"- {labels[link['src']]} → {labels[link['dst']]} ({link['flow']})"
                            for link in sequence["links"])
             caption.append("")
         else:
-            caption += [" → ".join(step["label"] for step in sequence["steps"]), ""]
+            caption += [" → ".join(labels[step["id"]] for step in sequence["steps"]), ""]
     elif acts := qa.get("three_act"):
         for letter, role in zip("ABCD", ("question", "method", "result","conclusion")):
             if role not in acts:
@@ -595,7 +615,7 @@ def _caption_md(cim, scene, qa):
             role = entity["kind"]
             if role in ("question", "method", "result"):
                 role = {"question": "A · Question", "method": "B · Method", "result": "C · Result"}[role]
-            caption.append("- %s · %s [%s] — %s" % (role, entity["label"], src["locator"], src["quote"]))
+            caption.append("- %s · %s [%s] — %s" % (role, labels.get(entity["id"], entity["label"]), src["locator"], src["quote"]))
     for rel in cim["relations"]:
         src = rel.get("evidence") or {}
         if src.get("quote") and src.get("locator"):
@@ -706,8 +726,8 @@ def guard(fn, profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
               "qa": {}, "sources": [], "_contract_report": {"covered": 0, "fallback": 0,
               "fields": len(case.get("output_contract") or []), "mapped": []}}
     explain(result, issue)
-    if profile.get("id") == "p1" and issue.code == "no_readable_material":
-        unresolved = case.get("output_contract") or []
+    if isinstance(case.get("output_contract"), list):
+        unresolved = [k for k in case["output_contract"] if isinstance(k,str) and k not in result]
         for key in unresolved:
             result.setdefault(key, {"status": "unresolved", "reason": issue.code})
         result["_contract_report"]["unresolved"] = unresolved

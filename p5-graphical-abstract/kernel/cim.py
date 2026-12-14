@@ -459,6 +459,27 @@ def _structure_labels(records):
             for label in fact[0]}
 
 
+def _schematic_routes(clause):
+    """A transported item and its destination have distinct roles from its carrier."""
+    start = r"(?:^|[,;:]\s*(?:and\s+)?|\bthat\s+)(?:the\s+)?"
+    transfer = re.compile(start + rf"({WORD})\s+(targets|delivers|transports)\s+({WORD})"
+                          rf"\s+(?:to|into)\s+the\s+({WORD})(?=[.,;]|$|\s+for\b)", re.I)
+    for m in transfer.finditer(clause):
+        if _named(m[1]) and _named(m[3]) and _noun(m[4]) and len({m[1],m[3],m[4]})==3:
+            yield (m[3], m[4]), "flows_to", m[2], m.start(1), m.end()
+    # Resolve "where it ..." only for a single named item moving to one
+    # location. A loose nearest-name search would connect the two products.
+    movement = re.compile(start + rf"({WORD})(?:\s+protein)?\s+(?:accumulates\s+and\s+)?"
+                          rf"(?:moves|translocates)\s+(?:to|into)\s+the\s+{WORD},\s+where\s+it\s+"
+                          rf"(activates|inhibits)\s+(?:(?:transcription|expression)\s+of\s+)?"
+                          rf"({WORD}(?:,\s*{WORD})*(?:,?\s+and\s+(?:of\s+)?{WORD})?)[.]?$", re.I)
+    if m := movement.search(clause):
+        targets = re.split(r",?\s+and\s+(?:of\s+)?|,\s*", m[3], flags=re.I)
+        if _named(m[1]) and all(_named(t) and _noun(t) and t != m[1] for t in targets):
+            for t in targets:
+                yield (m[1], t), m[2].lower(), m[2], m.start(1), m.end(3)
+
+
 def _arguments(sentence, declared=(), *, chain=False, schematic=False):
     if schematic and (facts := _structural_facts(sentence)):
         yield from facts
@@ -510,6 +531,10 @@ def _arguments(sentence, declared=(), *, chain=False, schematic=False):
                            r"cannot|no|neither|either|or|without|whether|hypothes[ie]s|hypothesi[sz]e[ds]?|suggests?|fails?|"
                            r"denies|denied|doubt(?:s|ed)?|test(?:ed)?|assuming|suppose|supposing)\b", clause, re.I)
         if not sentence.endswith("?") and not undetermined:
+            if schematic and not hedged:
+                for pair, kind, cue, first, last in _schematic_routes(clause):
+                    yield (pair, kind, cue, clause_match.start() if premise else offset+first,
+                           offset+last, premise["condition"] if premise else None)
             for pattern, kind in MECHANISM_PHRASES:
                 for match in pattern.finditer(clause):
                     if hedged and not (match.end() <= hedged.start()
@@ -843,7 +868,8 @@ def admit_relations(cim, materials, *, work_order=""):
                         and start == offset and end == offset+len(sent)):
                     hypothesis = _hypothesis_verb(sent, lhs, rhs)
                 for pair, kind, word, first, last, condition in _arguments(sent, declared, chain=cim.get("meta",{}).get("profile")=="p3", schematic=cim.get("meta",{}).get("profile")=="p1"):
-                    if (kind not in VERBS and kind not in ("contains","precedes")) or not start <= offset + first < offset + last <= end:
+                    transfer = kind=="flows_to" and cim.get("meta",{}).get("profile")=="p1"
+                    if (kind not in VERBS and kind not in ("contains","precedes") and not transfer) or not start <= offset + first < offset + last <= end:
                         continue
                     direct = all(_arg_matches(label, arg)
                                  for label, arg in zip((lhs, rhs), pair))
@@ -1201,15 +1227,17 @@ def extract_rules(materials: dict, profile: dict) -> dict:
         zone = _zone_of(sent, zone_rules, "")
         for token in NAME.finditer(sent):
             label = token.group()
-            if profile.get("id")=="p1" and re.search(r"\d\s*$",sent[:token.start()]) and UNIT_RE.fullmatch("1 "+label):
-                continue
+            if profile.get("id")=="p1":
+                quantity = re.search(r"\d\s*(%?)\s*$", sent[:token.start()])
+                if quantity and UNIT_RE.fullmatch("1" + quantity[1] + " " + label):
+                    continue
             if modifier := re.fullmatch(r"(.+)-(?:induced|mediated)", label, re.I):
                 label = modifier[1]
             if label in declared or _named(label):
                 counts[label] += 1
                 anchors.setdefault(label, anchor)
                 location = zone
-                if profile.get("id") == "p3":
+                if profile.get("id") in ("p1","p3"):
                     location = _stated_location(sent, token, zone_rules)
                 if location:
                     zone_votes.setdefault(label, Counter())[location] += 1
@@ -1225,6 +1253,24 @@ def extract_rules(materials: dict, profile: dict) -> dict:
         is_p3 = profile.get("id")=="p3"
         for (lhs, rhs), kind, verb, first, last, condition in _arguments(sent, declared, chain=is_p3, schematic=profile.get("id")=="p1"):
             claim = anchor
+            if profile.get("id")=="p1":
+                # Admit repeated common nouns only for the explicitly stated
+                # role and a matching profile category. Keep exact evidence.
+                for role, term in (("stimulus", lhs), ("complex", rhs)):
+                    if not (term.isalpha() and not term.isupper() and _kind_of(term, kind_rules)==role
+                            and ((role=="stimulus" and kind=="inhibits" and verb.lower().startswith("reduce"))
+                                 or (role=="complex" and kind=="flows_to"))):
+                        continue
+                    label = term.capitalize()
+                    if label not in counts:
+                        pattern = _label_pattern(label)
+                        counts[label] = sum(len(pattern.findall(text)) for text,_ in records)
+                    if counts[label]>=2:
+                        declared.add(label)
+                        if role=="stimulus":
+                            lhs = label
+                        else:
+                            rhs = label
             if is_p3 and verb in ("激活","抑制") and not condition and re.search(r"[，,;]",sent):
                 claim = dict(anchor, quote=sent[first:last], char_start=anchor["char_start"]+first,
                              char_end=anchor["char_start"]+last)
@@ -1240,7 +1286,17 @@ def extract_rules(materials: dict, profile: dict) -> dict:
             if len(clauses) < 2:
                 del counts[term]
     counts.update(_phrase_counts((term for term in labels if not NAME.fullmatch(term)), records))
+    # The general verb pass also reports an untyped "reduce" candidate
+    # after the full exposure clause has already resolved the same assertion.
+    resolved_reductions = {
+        (a.casefold(), b, verb, anchor["locator"], anchor["char_start"])
+        for a,b,kind,verb,anchor,_ in candidates
+        if profile.get("id")=="p1" and kind=="inhibits" and verb.lower().startswith("reduce")
+        and all((term in declared or _named(term)) and counts[term] >= 2 for term in (a,b))}
     for a, b, kind, verb, anchor, condition in candidates:
+        if resolved_reductions and kind is None and (
+                a.casefold(), b, verb, anchor["locator"], anchor["char_start"]) in resolved_reductions:
+            continue
         if kind == "targets" and facts.get((a, b, "degrades", condition)) == (anchor, verb):
             continue
         if kind is None or not all((k in declared or _named(k)) and counts[k] >= (1 if kind in ("contains","precedes") else 2) for k in (a, b)):
@@ -1265,8 +1321,24 @@ def extract_rules(materials: dict, profile: dict) -> dict:
         if len(chosen.keys() | {a, b}) <= limit:
             chosen.update(dict.fromkeys((a, b)))
     known = {frozenset((a, b)) for a, b, _, _ in facts}
+    resolved_sentences = {anchor["quote"] for (a,b,kind,_),(anchor,_) in facts.items()
+                          if profile.get("id")=="p1" and kind!="unknown"}
+    # Preserve evidence about a named complex without turning a component's
+    # separately documented effect into an extra, speculative edge.
+    composites = {k for k in counts if profile.get("id")=="p1" and k.count("/")==1
+                  and k not in chosen and set(k.split("/")) <= chosen.keys()
+                  and any(kind=="binds" and {a,b}==set(k.split("/")) for a,b,kind,_ in facts)}
     inferred = 0
     for _, a, b, cue, anchor in _inferred_pairs(records, counts, materials):
+        if profile.get("id")=="p1" and not UNDETERMINED.search(anchor["quote"]):
+            text = anchor["quote"]
+            if text in resolved_sentences:
+                continue
+            if a in composites or b in composites or re.search(
+                    rf"{re.escape(a)}\s*,?\s+and\s+{re.escape(cue)}\s+{re.escape(b)}\b", text):
+                cim.setdefault("uncertainty", []).append(dict(reason="ambiguous_participants",
+                    src=a, dst=b, evidence=anchor, locator=anchor["locator"], quote=text))
+                continue
         if frozenset((a, b)) in known or len(chosen.keys() | {a, b}) > limit:
             continue
         chosen.update(dict.fromkeys((a, b)))
@@ -1277,7 +1349,7 @@ def extract_rules(materials: dict, profile: dict) -> dict:
     for term, n in counts.most_common():
         if len(chosen) >= limit or n < 2:
             break
-        if term in anchors:
+        if term in anchors and term not in composites:
             chosen.setdefault(term, None)
     by_key = {}
     for i, key in enumerate(chosen, 1):

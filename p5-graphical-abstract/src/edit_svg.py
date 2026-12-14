@@ -183,7 +183,7 @@ def publish(stage, out):
 
 
 def add_contract(result, case):
-    from kernel.contract import plan as route_fields
+    from kernel.contract import plan as route_fields, delivery_value, DELIVERIES
     rows = route_fields(case.get("output_contract", []))
     mapped = {"figure": "artifacts", "export": "export_checks", "sources": "sources",
               "uncertainty": "uncertainty", "citations": "sources", "entities": "change_log"}
@@ -191,7 +191,17 @@ def add_contract(result, case):
     for row in rows:
         field = row["field"]
         key = mapped.get(row["handler"], field if field in result else None)
-        if key:
+        if field in result and row["handler"]=="core":
+            answered += 1
+        elif row["handler"] in DELIVERIES:
+            value=delivery_value(row["handler"],result["artifacts"],result["export_checks"],
+                                 result["sources"],result["change_log"],field)
+            result[field]=value
+            if value and (field!="导出件" or (value["files"] and value["checks"])):
+                answered+=1
+            else:
+                result["uncertainty"].append({"reason":"contract_unresolved","field":field})
+        elif key:
             result[field] = result[key]
             answered += 1
         else:

@@ -103,6 +103,53 @@ def size_nodes(entities: list[dict], engine: TextEngine, size_pt: float,
 
 
 # ------------------------------------------------------------ panel layout
+def _family_rows(columns, families):
+    """Reserve a rectangular block for direct siblings, including empty cells.
+
+    A sequence can span several ranks. Compressing each column independently
+    then slides unrelated children into the first family's outline.
+    """
+    col = {key: rank for rank, ids in columns.items() for key in ids}
+    rows = {}
+    occupied = set()
+    # Process parents from left to right, then top to bottom within a rank.
+    for parent in [key for rank in sorted(columns) for key in columns[rank]]:
+        if parent not in families:
+            continue
+        ids = families[parent]
+        if any(key in rows for key in ids):
+            return {}  # shared children require an explicit geometry check
+        slots = {r: [key for key in items if key in ids] for r, items in columns.items()}
+        depth = max(map(len, slots.values()))
+        left, right = min(col[key] for key in ids), max(col[key] for key in ids)
+        start = 0
+        while any((r, y) in occupied for r in range(left, right+1) for y in range(start, start+depth)):
+            start += 1
+        for r in range(left, right+1):
+            occupied.update((r, y) for y in range(start, start+depth))
+            rows.update({key: start+j for j, key in enumerate(slots.get(r, []))})
+    for key, rank in col.items():
+        if key not in rows:
+            y = 0
+            while (rank, y) in occupied:
+                y += 1
+            occupied.add((rank, y))
+            rows[key] = y
+    # In a pure parent column, align each parent with a middle child. Avoid
+    # shifting a column shared with unrelated groups or spanning other ranks.
+    for rank in sorted(columns, reverse=True):
+        keys = columns[rank]
+        if not all(k in families for k in keys):
+            continue
+        if any(set(keys) != ids and min(col[k] for k in ids) <= rank <= max(col[k] for k in ids)
+               for ids in families.values()):
+            continue
+        target = {key: sorted(rows[k] for k in families[key])[len(families[key])//2] for key in keys}
+        if len(set(target.values())) == len(keys):
+            rows.update(target)
+    return rows
+
+
 def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
                  engine: TextEngine, profile: dict, cim: dict,
                  size_scale: float = 1.0, rank_override: dict | None = None) -> dict:
@@ -183,18 +230,27 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     if single_band:
         band_pad = 2 * gap_y
 
-    if profile.get('id')=='p1' and any(r.get('type')=='contains' for r in relations):
+    families = {}
+    if profile.get("id") == "p1":
+        for rel in relations:
+            if rel.get("type") == "contains" and rel["src"] in nodes and rel["dst"] in nodes:
+                families.setdefault(rel["src"], set()).add(rel["dst"])
+    if families:
         band_pad = max(band_pad,16)
+
+    def row_map(columns):
+        return _family_rows(columns, families) if families and len(zones_present) == 1 else {}
 
     def row_heights(columns, zone):
         heights = []
+        reserved = row_map(columns)
         for ids in columns.values():
             members = [nodes[i] for i in ids if nodes[i]["zone"] == zone]
             for row, node in enumerate(members):
-                if row == len(heights):
-                    heights.append(node["h"])
-                else:
-                    heights[row] = max(heights[row], node["h"])
+                row = reserved.get(node["cim"], row)
+                while row >= len(heights):
+                    heights.append(0)
+                heights[row] = max(heights[row], node["h"])
         return heights
 
     def measure(columns):
@@ -264,6 +320,7 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     if profile.get("id") == "p1":
         y_band += max(0, avail_h-total_h)/2
     bands = []
+    reserved = row_map(by_rank)
     for z in zones_present:
         h = band_h[z]
         bands.append({"id": "band_%s" % z, "zone": z,
@@ -277,11 +334,11 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
             ids = [i for i in by_rank[r] if nodes[i]["zone"] == z]
             if not ids:
                 continue
-            top = y_band + band_pad / 2
             for row, i in enumerate(ids):
+                row = reserved.get(i, row)
+                top = y_band + band_pad / 2 + sum(rows[:row]) + gap_y * row
                 nodes[i]["x"] = round(col_x[r] + (col_w[r] - nodes[i]["w"]) / 2, 2)
                 nodes[i]["y"] = round(top + (rows[row] - nodes[i]["h"]) / 2, 2)
-                top += rows[row] + gap_y
         # keep every node inside its own band (clamp, then report if it had to move)
         for r in ranks:
             for i in [x for x in by_rank[r] if nodes[x]["zone"] == z]:
@@ -304,7 +361,13 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         _separate_routes(edges, relations, nodes, (x0, max(y0,limit-total_h), x1, limit), schematic=True)
     if profile.get("id") == "p3":
         _separate_routes(edges, relations, nodes, (x0, y0, x1, y1))
-    return {"nodes": list(nodes.values()), "edges": edges, "bands": bands,
+    outlines = []
+    for parent, ids in families.items():
+        boxes = [nodes[key]["box"] for key in ids]
+        bounds = [min(b[0] for b in boxes)-3, min(b[1] for b in boxes)-3,
+                  max(b[2] for b in boxes)+3, max(b[3] for b in boxes)+3]
+        outlines.append({"parent": parent, "members": sorted(ids), "box": bounds})
+    return {"nodes": list(nodes.values()), "edges": edges, "bands": bands, "outlines": outlines,
             "rank": rank, "area": [x0, y0, x1, y1],
             "needed_height": round(base_height if profile.get("id") == "p1" else total_h, 2),
             "overflow": {"width": max(0.0, total_w - avail_w),
@@ -614,6 +677,13 @@ def _mid(pts: list) -> list:
 def geometry_qa(panel: dict, canvas: tuple, margins: float) -> dict:
     nodes = panel["nodes"]
     overlaps = []
+    for j, group in enumerate(panel.get("outlines", [])):
+        for node in nodes:
+            if node["cim"] not in group["members"] and _through_box(node["box"], group["box"]):
+                overlaps.append({"a": group["parent"], "b": node["id"], "kind": "unrelated_group_member"})
+        for other in panel["outlines"][:j]:
+            if _through_box(group["box"], other["box"]):
+                overlaps.append({"a": group["parent"], "b": other["parent"], "kind": "overlapping_groups"})
     for i in range(len(nodes)):
         for j in range(i + 1, len(nodes)):
             a, b = nodes[i]["box"], nodes[j]["box"]

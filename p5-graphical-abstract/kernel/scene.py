@@ -333,6 +333,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     def place(groups):
         gap = 6.0 if len(groups) > 1 else 0.0
         left, top, right, bottom = panels_area
+        if grammar == "three_act" and not any(g.get("label") for g in groups):
+            left -= 12  # no panel letter gutter on a single abstract
         probe = (left + 12, top, right, top + 600)
         needs = []
         for group in groups:
@@ -404,19 +406,15 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                         label_x, band["y"] + float(typ["zone_label"]) + 1,
                                         band["label"], float(typ["zone_label"]), fill=MUTED,
                                         layer="zone"))
-        if profile.get("id")=="p1":
-            members = {}
-            for rel in p["relations"]:
-                if rel.get("type")=="contains":
-                    members.setdefault(rel["src"],set()).add(rel["dst"])
-            for parent,ids in members.items():
-                group = [n for n in rep["nodes"] if n["cim"] in ids]
-                if group:
-                    x0,y0 = min(n["x"] for n in group),min(n["y"] for n in group)
-                    x1,y1 = max(n["x"]+n["w"] for n in group),max(n["y"]+n["h"] for n in group)
-                    items.append(_rect_item("group_"+p["id"]+"_"+parent,x0-3,y0-3,x1-x0+6,y1-y0+6,
-                                            fill=None,stroke="#477287",sw=.7,r=2,cim=parent,layer="zone"))
+        for outline in rep.get("outlines", []):
+            parent = outline["parent"]
+            x0, y0, x1, y1 = outline["box"]
+            items.append(_rect_item("group_"+p["id"]+"_"+parent,x0,y0,x1-x0,y1-y0,
+                                    fill=None,stroke="#477287",sw=.7,r=2,cim=parent,layer="zone"))
         if profile.get("id") == "p1":
+            for edge in rep["edges"]:
+                if edge.get("type") == "flows_to" and not edge.get("label"):
+                    edge["label"] = "delivery"
             _schematic_edge_labels(rep, engine, float(typ["note"]))
         for ed in rep["edges"]:
             items.extend(_edge_items(ed, profile, rep["nodes"]))
@@ -449,14 +447,15 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             for i, line in enumerate(lines):
                 base = top + engine.ascent(nd["size"]) * 0.98 + i * lh
                 items.append(_text_item("%s_t%d" % (nd["id"], i),
-                                        nd["box"][0] + nd["w"] / 2, base, line, nd["size"],
+                                        nd["box"][0] + nd["w"] / 2 + nd.get("label_offset", 0), base, line, nd["size"],
                                         fill=INK, anchor="middle", family="cjk",
                                         cim=nd["cim"], layer="node_label"))
             measurement_y = top + block_h
             for i, measure in enumerate(nd.get("measurements", [])):
                 measurement_y += measure["height"]
                 items.append(_text_item(f"{nd['id']}_q{i}", nd["x"] + nd["w"] / 2 + measure.get("x_offset",0),
-                                        measurement_y - 1, measure["s"], measure["size"],
+                                        base if measure.get("beside_label") else measurement_y - 1,
+                                        measure["s"], measure["size"],
                                         fill=INK, anchor="middle", cim=measure["id"], layer="node_label"))
         panel_reports.append({"id": p["id"], "label": p.get("label"),
                               "qa": lay.geometry_qa(rep, (w, h), margin),
@@ -507,6 +506,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                 if any(r.get("direction") == "undetermined" for r in cim["relations"]):
                     unknown_key += "     Dashed line + ? = direction unknown"
             keys = [("contains","Outlined group = contained modules"), ("precedes","Arrow = sequence"),
+                    ("flows_to","Delivery = transfer"),
                     ("activates","Arrow = activation"), ("inhibits","T-bar = inhibition"),
                     ("degrades","T-bar = degradation"), ("binds","Dot = binding"),
                     ("modifies","Open arrow = modification"), ("translocates","Dashed arrow = transport"),

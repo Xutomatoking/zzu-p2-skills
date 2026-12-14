@@ -42,7 +42,34 @@ def svg_check(path: str, scene: dict) -> dict:
         missing = [key for key, label in required.items() if (key, label) not in actual]
         result["missing_readings"] = missing
         result["checks"]["readings_match_source"] = not missing
+    if scene.get("meta", {}).get("profile") == "p5":
+        w, h = scene["canvas"]["w"], scene["canvas"]["h"]
+        outside = [n.get("data-el") for n in texts
+                   if not (0 <= float(n.get("x")) <= w and
+                           float(n.get("font-size")) <= float(n.get("y")) <= h)]
+        result["offcanvas_labels"] = outside
+        result["checks"]["label_anchors_on_canvas"] = not outside
     return result
+
+
+def _missing_abstract_labels(path, scene):
+    """Read back every baseline locally. Repeated times in other cards do not count."""
+    import pymupdf
+    with pymupdf.open(path) as doc:
+        page = doc[0]
+        spans = [s for block in page.get_text("dict")["blocks"]
+                 for line in block.get("lines", []) for s in line["spans"]]
+        missing = []
+        for item in scene["items"]:
+            if item["t"] != "text" or not item["s"].strip():
+                continue
+            expected = "".join(item["s"].split())
+            if not any(abs(s["origin"][1]-item["y"]) < .5
+                       and s["bbox"][0]-.5 <= item["x"] <= s["bbox"][2]+.5
+                       and expected in "".join(s["text"].split())
+                       and page.rect.contains(pymupdf.Rect(s["bbox"])) for s in spans):
+                missing.append(item["id"])
+        return missing
 
 
 def pdf_check(info: dict, scene: dict, expected_mm: tuple) -> dict:
@@ -51,7 +78,7 @@ def pdf_check(info: dict, scene: dict, expected_mm: tuple) -> dict:
     expected_chars = sum(len(i["s"]) for i in scene["items"] if i["t"] == "text")
     size_err = (abs(info["page_mm"][0] - expected_mm[0]) < 0.3 and
                 abs(info["page_mm"][1] - expected_mm[1]) < 0.3) if info.get("page_mm") else False
-    return {
+    result = {
         "file": os.path.basename(info["path"]), "bytes": info["bytes"],
         "page_mm": info.get("page_mm"), "fonts": fonts,
         "expected_text_chars": expected_chars, "extracted_text_chars": info.get("text_chars"),
@@ -63,6 +90,11 @@ def pdf_check(info: dict, scene: dict, expected_mm: tuple) -> dict:
             "vector_only": True,
         },
     }
+    if scene.get("meta", {}).get("profile") == "p5":
+        missing = _missing_abstract_labels(info["path"], scene)
+        result["missing_labels"] = missing
+        result["checks"]["all_labels_at_expected_positions"] = not missing
+    return result
 
 
 def png_check(info: dict, expected_dpi: int) -> dict:
