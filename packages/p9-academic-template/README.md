@@ -1,13 +1,10 @@
-# 学术幻灯片模板适配
+# P9 模板与格式适配
 
-从 PPTX 或 POTX 模板新建正文页，保留尺寸、主题和母版图形。文字直接填入母版占位符，沿用其位置和样式。逐页报告所用版式、字体、强调色、占位符索引及回退原因。
+[打开当前作品文件夹](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p9-academic-template) · [查看 SKILL.md](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p9-academic-template/SKILL.md)
 
-题目编号为 `ppt-710fbc72`。运行需要 Python 3.10+、python-pptx、PyMuPDF、Pillow 和 lxml。
+## 比赛提交记录
 
-```bash
-python src/reproduce.py --input /input --out /app/output --work /app/work
-```
-
-输入目录包含 `case.json`、`task.md`、引用材料及 PPTX 原件。输出包括 `deck.pptx`、`template_report.json`、逐页证据、讲稿与自检。PDF 由已安装的 PowerPoint 或 LibreOffice 从最终 PPTX 导出，PNG 逐页来自该 PDF。查看 result.json 的 export_checks.pdf.renderer 和 fidelity 可确认实际引擎。两种引擎均不可用时返回 partial，简化预览带有说明。
-
-[示例命令](examples/README.md) · [输入字段](SKILL.md) · [A/B 实测](docs/ab.md)
+| 轮次 | 完整作品 | 入口文件 |
+| --- | --- | --- |
+| 第一轮 | [目录](https://github.com/Xutomatoking/zzu-p2-skills/tree/187e2a00ecd0cd699903878c13893f4ed4d51c38/packages/p9-academic-template) | [SKILL.md](https://github.com/Xutomatoking/zzu-p2-skills/blob/187e2a00ecd0cd699903878c13893f4ed4d51c38/packages/p9-academic-template/SKILL.md) |
+| 第二轮 | [目录](https://github.com/Xutomatoking/zzu-p2-skills/tree/1780f12200607b709283d323c9e67db2cb8f1645/packages/p9-academic-template) | [SKILL.md](https://github.com/Xutomatoking/zzu-p2-skills/blob/1780f12200607b709283d323c9e67db2cb8f1645/packages/p9-academic-template/SKILL.md) |

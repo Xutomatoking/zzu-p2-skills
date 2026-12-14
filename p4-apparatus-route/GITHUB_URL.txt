@@ -1,1 +1,2 @@
-https://github.com/Xutomatoking/zzu-p2-skills/tree/main/packages/p4-apparatus-route
+https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p4-apparatus-route
+SKILL.md

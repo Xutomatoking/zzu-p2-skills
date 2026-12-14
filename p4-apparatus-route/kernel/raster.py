@@ -43,6 +43,33 @@ def to_tiff(png_path: str, tiff_path: str, dpi: int) -> dict:
             "compression": "LZW", "mode": "RGB", "bytes": os.path.getsize(tiff_path)}
 
 
+def _stroke(draw, pts, item, scale):
+    import math
+    opts=dict(fill=item.get("stroke","#333"),width=max(1,round(item.get("sw",.5)*scale)))
+    pattern=[float(n)*scale for n in item.get("dash") or ()]
+    if not pattern:
+        draw.line(pts,**opts,joint="curve")
+        return
+    if any(not math.isfinite(n) or n<=0 for n in pattern):
+        raise ValueError("Invalid dash length")
+    if len(pattern)%2:
+        pattern*=2
+    index=0
+    left=pattern[0]
+    for (x,y),(u,v) in zip(pts,pts[1:]):
+        distance=math.hypot(u-x,v-y)
+        pos=0
+        while pos<distance:
+            end=min(pos+left,distance)
+            if index%2==0:
+                draw.line([(x+(u-x)*d/distance,y+(v-y)*d/distance) for d in (pos,end)],**opts)
+            left-=end-pos
+            pos=end
+            if left<1e-8:
+                index=(index+1)%len(pattern)
+                left=pattern[index]
+
+
 def fallback_png(scene: dict, png_path: str, dpi: int, fonts: dict) -> dict:
     """Draw the item list with Pillow. Coarser than the vector path but always works."""
     from PIL import Image, ImageDraw, ImageFont
@@ -72,16 +99,13 @@ def fallback_png(scene: dict, png_path: str, dpi: int, fonts: dict) -> dict:
                                    fill=item.get("fill"), outline=item.get("stroke"),
                                    width=max(1, int(round(item.get("sw", 0.5) * scale))))
         elif t == "line":
-            draw.line([item["x1"] * scale, item["y1"] * scale,
-                       item["x2"] * scale, item["y2"] * scale],
-                      fill=item.get("stroke", "#333"), width=max(1, int(round(item.get("sw", 0.5) * scale))))
+            _stroke(draw,[(item["x1"]*scale,item["y1"]*scale),(item["x2"]*scale,item["y2"]*scale)],item,scale)
         elif t == "poly":
             pts = [(x * scale, y * scale) for x, y in item["pts"]]
             if item.get("closed"):
                 draw.polygon(pts, fill=item.get("fill"), outline=item.get("stroke"))
             else:
-                draw.line(pts, fill=item.get("stroke", "#333"),
-                          width=max(1, int(round(item.get("sw", 0.5) * scale))), joint="curve")
+                _stroke(draw,pts,item,scale)
         elif t == "ellipse":
             box = [(item["cx"] - item["rx"]) * scale, (item["cy"] - item["ry"]) * scale,
                    (item["cx"] + item["rx"]) * scale, (item["cy"] + item["ry"]) * scale]
