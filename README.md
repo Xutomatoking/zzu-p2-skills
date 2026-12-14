@@ -13,5 +13,3 @@
 |P7 学术 PPT 生成与编辑|ppt-6ad93034|[p7-academic-deck-edit](p7-academic-deck-edit/)|[SKILL.md](p7-academic-deck-edit/SKILL.md)|
 |P8 学术汇报内容组织|challenge-20870c35|[p8-academic-outline](p8-academic-outline/)|[SKILL.md](p8-academic-outline/SKILL.md)|
 |P9 模板与格式适配|ppt-710fbc72|[p9-academic-template](p9-academic-template/)|[SKILL.md](p9-academic-template/SKILL.md)|
-
-packages/ 只保留历史链接的导航说明，可从中查阅两轮提交时的原始文件。
