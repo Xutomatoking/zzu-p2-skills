@@ -1,5 +1,9 @@
 # 生物机制图
 
+**仓库目录** [`p3-biological-pathway/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p3-biological-pathway)
+
+**入口文件** [`p3-biological-pathway/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p3-biological-pathway/SKILL.md)
+
 从论文图注或通路说明绘制生物机制图和信号通路图，用区室横带、激活箭头、抑制横杠和未定反馈边表达有原文依据的分子关系。
 
 ## 运行示例

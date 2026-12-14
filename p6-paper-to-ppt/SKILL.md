@@ -5,6 +5,10 @@ description: Turn a research paper into a claim-per-slide academic deck (PPTX + 
 
 # 论文转学术 PPT：一页一主张，一页一证据
 
+**仓库目录** [`p6-paper-to-ppt/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p6-paper-to-ppt)
+
+**入口文件** [`p6-paper-to-ppt/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p6-paper-to-ppt/SKILL.md)
+
 **做什么**：论文/材料 + 听众与时长约束 → 可编辑 `deck.pptx` + 矢量 `deck.pdf` + 每页 PNG +
 每页证据映射 + 讲稿备注 + 页级自检。
 

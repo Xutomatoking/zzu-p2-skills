@@ -5,6 +5,10 @@ description: Turn a source paper or figure legend into an editable relationship 
 
 # 科研示意图：从材料到可编辑图稿，再到过检导出件
 
+**仓库目录** [`p1-scientific-schematic/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p1-scientific-schematic)
+
+**入口文件** [`p1-scientific-schematic/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p1-scientific-schematic/SKILL.md)
+
 **做什么**：`/input` 里的材料（PDF/DOCX/Markdown/CSV）→ 可编辑 SVG + 矢量 PDF + 600 dpi PNG/TIFF，
 同时给出一份「每个图元 → 原文 locator + 逐字引文」的溯源表和一份机器自检报告。
 

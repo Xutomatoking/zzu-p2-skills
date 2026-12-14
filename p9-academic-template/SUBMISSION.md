@@ -1,5 +1,9 @@
 # 学术幻灯片模板适配
 
+**仓库目录** [`p9-academic-template/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p9-academic-template)
+
+**入口文件** [`p9-academic-template/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p9-academic-template/SKILL.md)
+
 ## 好任务
 
 将研究发现放入单位母版后，编辑者仍要能切换版式、使用主题字体，并找出哪些内容因缺少占位符而需要复核。

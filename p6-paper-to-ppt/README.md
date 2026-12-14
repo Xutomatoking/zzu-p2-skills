@@ -1,5 +1,9 @@
 # p6-paper-to-ppt
 
+**仓库目录** [`p6-paper-to-ppt/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p6-paper-to-ppt)
+
+**入口文件** [`p6-paper-to-ppt/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p6-paper-to-ppt/SKILL.md)
+
 论文转学术 PPT Skill：一页一主张，一页一证据，产出可编辑 PPTX + 矢量 PDF + 每页 PNG + 讲稿 + 页级证据表。
 
 ## 依赖

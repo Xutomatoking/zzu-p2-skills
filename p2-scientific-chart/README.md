@@ -1,5 +1,9 @@
 # 科研数据图表
 
+**仓库目录** [`p2-scientific-chart/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p2-scientific-chart)
+
+**入口文件** [`p2-scientific-chart/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p2-scientific-chart/SKILL.md)
+
 为科研数据图表、分组柱状图和统计标注生成可编辑图稿。从有表头的 CSV 或 TSV 提取组别、均值、标准差、样本量和 P 值，通过行定位符核对每根柱。
 
 ## 运行示例

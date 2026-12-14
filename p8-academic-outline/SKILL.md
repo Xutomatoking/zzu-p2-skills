@@ -5,6 +5,10 @@ description: 在需要按听众、演讲时长和页数预算安排学术汇报�
 
 # 学术汇报内容组织
 
+**仓库目录** [`p8-academic-outline/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p8-academic-outline)
+
+**入口文件** [`p8-academic-outline/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p8-academic-outline/SKILL.md)
+
 从 `case.constraints` 读取 `audience`、`duration_min` 和 `slide_count`。按听众的决定或技术问题选择主线。主报告的每一页用一句主张、一条逐字引文、讲解目的和预计问题说明为什么值得占用时间。备答内容单列，主讲分钟数仅分配给正文。
 
 可直接运行默认规则，也可用 `--cim plan.json` 指定主线顺序。输入 `slides` 数组的条目包含 `claim`、`evidence.quote`，可附 `why`、`question`、`bullets` 和补充 `notes`。在 `qa_backup` 中提供 `question`、`claim` 和 `evidence.quote`。默认规则从材料中选取不同论证角色，给专业听众的测量方法或一般听众的主要结果分配更多时间。

@@ -1,5 +1,9 @@
 # 学术幻灯片模板适配
 
+**仓库目录** [`p9-academic-template/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p9-academic-template)
+
+**入口文件** [`p9-academic-template/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p9-academic-template/SKILL.md)
+
 从 PPTX 或 POTX 模板新建正文页，保留尺寸、主题和母版图形。文字直接填入母版占位符，沿用其位置和样式。逐页报告所用版式、字体、强调色、占位符索引及回退原因。
 
 题目编号为 `ppt-710fbc72`。运行需要 Python 3.10+、python-pptx、PyMuPDF、Pillow 和 lxml。

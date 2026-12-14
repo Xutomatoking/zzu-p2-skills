@@ -1,5 +1,9 @@
 # 实验装置与技术路线图
 
+**仓库目录** [`p4-apparatus-route/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p4-apparatus-route)
+
+**入口文件** [`p4-apparatus-route/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p4-apparatus-route/SKILL.md)
+
 ## 好任务
 
 按实验记录生成实验装置图、技术路线图及设备连接流程图。连续步骤从左至右排列，实心实线箭头表示物料输送，开放虚线箭头表示信号传递。 核对储液槽、流通池、探测器和记录器的顺序。第一条边传递物料，后两条边传递信号。

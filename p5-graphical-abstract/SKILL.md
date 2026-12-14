@@ -5,6 +5,10 @@ description: 为图形摘要、graphical abstract 或研究亮点图绘制问题
 
 # 三幕图形摘要
 
+**仓库目录** [`p5-graphical-abstract/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p5-graphical-abstract)
+
+**入口文件** [`p5-graphical-abstract/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p5-graphical-abstract/SKILL.md)
+
 ```bash
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work
 ```

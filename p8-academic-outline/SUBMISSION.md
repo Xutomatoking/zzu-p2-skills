@@ -1,5 +1,9 @@
 # 学术汇报内容组织
 
+**仓库目录** [`p8-academic-outline/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p8-academic-outline)
+
+**入口文件** [`p8-academic-outline/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p8-academic-outline/SKILL.md)
+
 ## 好任务
 
 面向管理委员会的短汇报需要在时限内讲清结论，并留下可查证的测量细节供提问时使用。

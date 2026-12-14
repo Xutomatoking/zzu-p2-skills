@@ -1,5 +1,9 @@
 # 论文转学术 PPT：把「段落搬运」变成「页级论证」
 
+**仓库目录** [`p6-paper-to-ppt/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p6-paper-to-ppt)
+
+**入口文件** [`p6-paper-to-ppt/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p6-paper-to-ppt/SKILL.md)
+
 ## 好任务：真实问题是什么
 
 论文是连续的论证，学术 PPT 是离散的页级表达：一页一个主张，主张背后挂着论文里的某张图、

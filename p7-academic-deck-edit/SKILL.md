@@ -5,6 +5,10 @@ description: 在收到现有学术 PPTX 和逐页修改要求时使用。按原�
 
 # 学术幻灯片增量编辑
 
+**仓库目录** [`p7-academic-deck-edit/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p7-academic-deck-edit)
+
+**入口文件** [`p7-academic-deck-edit/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p7-academic-deck-edit/SKILL.md)
+
 输入目录可只放一份 PPTX 和 `task.md`，例如“把第2页的‘实验样本共120人’缩短为‘120人’，加粗第3页的‘86%’。”使用原页码和引号内的完整匹配文字。多份原稿请在 `case.json` 的 `constraints.source_deck` 中指定文件。没有独立论文时，引文只证明原稿内容，不能证明原始研究结果。
 
 自动解析支持按页缩写、加粗。遇到复杂任务，先读工作目录的 `original_pages.json`，按原页 ID、形状名及表格坐标填写编辑工单。即使页面移动，后续指令仍按同一 ID 定位。缩写会比对所在段落的阿拉伯数字、常见单位与否定词，冲突时保留该处原文，返回 `partial` 并登记 `edit_log.rejected`。这项检查不验证全部语义，仍需核对主语和比较方向。

@@ -1,5 +1,9 @@
 # 学术汇报内容组织
 
+**仓库目录** [`p8-academic-outline/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p8-academic-outline)
+
+**入口文件** [`p8-academic-outline/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p8-academic-outline/SKILL.md)
+
 同时生成可讲的幻灯片和结构化提纲。备注逐页给出讲解目的与预计问题，备答单独保留引文和定位。
 
 题目编号为 `challenge-20870c35`。运行需要 Python 3.10+、python-pptx、PyMuPDF、Pillow 和 lxml。

@@ -5,6 +5,10 @@ description: 按实验记录生成实验装置图、技术路线图及设备连�
 
 # 实验装置与技术路线图
 
+**仓库目录** [`p4-apparatus-route/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p4-apparatus-route)
+
+**入口文件** [`p4-apparatus-route/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p4-apparatus-route/SKILL.md)
+
 ```bash
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work
 ```

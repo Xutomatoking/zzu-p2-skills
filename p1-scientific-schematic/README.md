@@ -1,5 +1,9 @@
 # p1-scientific-schematic
 
+**仓库目录** [`p1-scientific-schematic/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p1-scientific-schematic)
+
+**入口文件** [`p1-scientific-schematic/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p1-scientific-schematic/SKILL.md)
+
 科研示意图 Skill：从材料生成**可编辑**图稿（SVG）+ 矢量导出（PDF）+ 600 dpi 位图（PNG/TIFF），
 每个图元都能回到原文的 locator 与逐字引文。
 

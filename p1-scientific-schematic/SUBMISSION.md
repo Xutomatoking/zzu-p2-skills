@@ -1,5 +1,9 @@
 # 科研示意图生成与编辑：把「画得像」变成「查得清」
 
+**仓库目录** [`p1-scientific-schematic/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p1-scientific-schematic)
+
+**入口文件** [`p1-scientific-schematic/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p1-scientific-schematic/SKILL.md)
+
 ## 好任务：真实问题是什么
 
 科研人员要的示意图，不是好看，是**审稿人挑不出错**：图上每个分子、每条箭头方向、每个浓度和

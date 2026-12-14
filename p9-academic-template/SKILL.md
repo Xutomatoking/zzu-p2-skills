@@ -5,6 +5,10 @@ description: 在学术汇报必须适配已有 PPTX 母版或单位模板时使�
 
 # 学术幻灯片模板适配
 
+**仓库目录** [`p9-academic-template/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p9-academic-template)
+
+**入口文件** [`p9-academic-template/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p9-academic-template/SKILL.md)
+
 输入目录可直接放论文、一份 PPTX 或 POTX 及 `task.md`。例如“按所给模板做四页汇报，第一页封面，依次讲方法、结果、局限。”自动模式优先以材料首个标题作为封面，缺少标题时使用首句。正文从原句选取并按任务中的章节顺序匹配，需复核章节分类。多份模板请在 `case.constraints.template` 指定文件。要精确控制版式，用 `layouts` 按页列出名称，包含封面。示例页供读取母版和已启用的页脚字段，输出按正文内容建页。
 
 默认从材料抽取主张。要指定讲稿、图表引文和各页版式，传入 `--cim slides.json`，其 `slides` 数组包含 `claim`、`evidence.quote`、`notes` 和 `minutes`，可附 `bullets` 与 `layout`。在 `template_report.json` 对照 `requested_layout` 与 `layout`，查看实际主题、已填充占位符的索引，以及跳过原因。标题或正文缺少兼容占位符时，脚本创建主题文本框并登记 `fallbacks`。

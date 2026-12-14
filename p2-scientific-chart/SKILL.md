@@ -5,6 +5,10 @@ description: 从科研观测或汇总表制作可编辑图表，计算有依据�
 
 # 科研数据图表
 
+**仓库目录** [`p2-scientific-chart/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p2-scientific-chart)
+
+**入口文件** [`p2-scientific-chart/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p2-scientific-chart/SKILL.md)
+
 先读任务、原表及修订说明，确定原始观测还是已汇总数据、单位、图型、组序、分母和误差定义。按工单选择下面的路径。所有生成的临时配置、统计记录和修改脚本都放在工作目录。
 
 - **原始观测或汇总点图。** `src/interval_chart.py` 从真实 CSV/TSV 读取指定列。在 raw 模式中，每组算术平均按有效观测计算，SD 使用 n−1，SE 为 SD/√n；summary 模式直接采用已报告的均值、误差和样本量。先确认独立观测、重复测量和权重的含义。适合单因子、互不连线的均值点图。指定的排序、单位与误差类型均从工单取得。例如：

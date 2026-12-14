@@ -1,5 +1,9 @@
 # 学术幻灯片增量编辑
 
+**仓库目录** [`p7-academic-deck-edit/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p7-academic-deck-edit)
+
+**入口文件** [`p7-academic-deck-edit/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p7-academic-deck-edit/SKILL.md)
+
 交付修改后的原稿、原页 ID、操作记录与保存后重算的结构哈希。文本替换保留匹配区外的字体与样式，图片替换默认清除旧裁剪，等比居中装入原图框，并记录实际媒体摘要。
 
 题目编号为 `ppt-6ad93034`。运行需要 Python 3.10+、python-pptx、PyMuPDF、Pillow 和 lxml。

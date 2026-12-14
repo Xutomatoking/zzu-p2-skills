@@ -1,5 +1,9 @@
 # 学术幻灯片增量编辑
 
+**仓库目录** [`p7-academic-deck-edit/`](https://github.com/Xutomatoking/zzu-p2-skills/tree/main/p7-academic-deck-edit)
+
+**入口文件** [`p7-academic-deck-edit/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p7-academic-deck-edit/SKILL.md)
+
 ## 好任务
 
 同事只要求改动几处文字和页序，审阅者需要逐页确认其他内容得到保留。
