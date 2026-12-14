@@ -9,6 +9,18 @@ description: 按原文与图注生成或局部校订可编辑生物机制图和�
 
 **入口文件** [`p3-biological-pathway/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p3-biological-pathway/SKILL.md)
 
+## 先核对实际任务
+
+先把原图的每条边逐条登记为起点、终点、区室、符号、条件和引文。以实际材料为准，不能套用下方示例中的边数。放大末端核对横杠与边框留白，无法确认的方向保留待核。
+
+输入目录只读。原图修订优先于新建。若已有 `svg_revision`，按原工单运行。若只有 SVG 和文字勘误，把计划另存到工作目录，原图相对路径与引文文件均以输入根目录为准。使用实际文件名替换下例的 original.svg。
+
+```bash
+python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work --source-svg original.svg --revision-plan /app/work/plan.json
+```
+
+计划为 JSON 对象，`evidence` 按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
+
 ```bash
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work
 ```
@@ -19,7 +31,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 1. 读取输入目录中的 `case.json`、`task.md` 及材料，核对输出契约。
 2. 植物信号示例中，细胞质和细胞核各占一条横带。抑制用 T 形端点，激活用实心箭头。待确认的反馈用虚线和问号，并在结果的 uncertainty 中记录。
-3. 对照 `provenance.json` 及 `elements.md` 检查逐字引文。核对两条抑制边、一条激活边和一条未定反馈。`elements.md` 可从每条边回查支持它的句子。
+3. 对照 `provenance.json` 及 `elements.md` 检查逐字引文。下方教学样例才需要核对两条抑制边、一条激活边和一条未定反馈。`elements.md` 可从每条边回查支持它的句子。
 4. 查阅 `selfcheck.md` 六项检查和 `result.json` 中的状态。遇到缺列、缺证据或模型约束问题，按 `uncertainty` 定位并核对原材料。
 
 需要校订时，在同一输入和工作目录运行 `--stage prepare`，编辑 `work/cim.json` 后运行 `--stage build --cim work/cim.json`。保留引文、定位符、实体标识和本题所需字段。
@@ -29,6 +41,10 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 实体须有名称特征且在材料中至少出现两次。按 `docs/method.md` §3 核对机制动词、方向和引文。证据不足的候选保留在 `uncertainty`。
 
 按 `provenance.json` 中的位置重切引文，可核验每条边的主语、动词和宾语。
+
+## 按实图复核关系
+
+逐句与 result.json 的 qa.edge_readback 对照。带 respectively 或“分别”的成对关系按出现顺序配对，被动句交换主客体。多源、多目标且未说明如何配对时记录歧义。不能对所有端点做全连接。两组名单相邻的名称也不构成额外虚线。回读所有实线和虚线，若存在原文没有提出的关系，即使标了问号也要移除。回读记录列出来源、目标、条件、定位符及导出 SVG 的连线与端头检查。图例样本不计作原文关系。检查表只核对已生成的关系，须另从原文反向检查漏边，特别核查限定语、否定词和旧图待改项。
 
 ## 失败处理
 
@@ -42,7 +58,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 收到既有 SVG 与教学勘误时，沿每条待改关系核对源实体、靶实体、支持原句、区室和极性。明确激活用箭头，明确抑制用 T 形端点。两端明确而作用关系未建立时保留无方向虚线与问号，并把该条证据标为 uncertain。区室或靶向证据不足时，在记录中说明限制。
 
-在 case.json 的 svg_revision 中写入原图 source 与修订计划 plan 的相对路径。计划为每次修改给出唯一图元、字段名、旧值、新值和证据键。证据包含同目录下 UTF-8 原材料、从 1 起算的行号与逐字引文。按原值断言再修改；多个字段可共用一个引文。反向还原这些字段后比对整份 XML，原图层、未改连线和区室随原稿保留。
+若 case.json 已含 svg_revision，读取原图 source 与修订计划 plan 的相对路径。计划为每次修改给出唯一图元、字段名、旧值、新值和证据键。证据包含同目录下 UTF-8 原材料、从 1 起算的行号与逐字引文。按原值断言再修改；多个字段可共用一个引文。反向还原这些字段后比对整份 XML，原图层、未改连线和区室随原稿保留。
 
 运行下列自建细胞生物教学例，核对 ATP 的抑制横杠、AMP 的激活箭头、核内读出 N 跨区室虚线及问号。N 为本练习的虚构读出。
 

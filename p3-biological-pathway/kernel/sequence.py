@@ -898,6 +898,13 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
     width = (x1 - x0 - gap * (columns - 1)) / max(1, columns)
     if width <= 12:
         raise InputIssue("constraint_conflict", "指定画布无法容纳全部步骤。")
+    widths = [width] * columns
+    # Give the middle column room for label + reading and a second line
+    # of procedure / time / condition, retaining one source ID per field.
+    table = compact and columns == 3 and len(groups.get(1, [])) >= 4
+    if table:
+        transfer = min(width * .2, max(0, width - 60))
+        widths = [width-transfer, width+2*transfer, width-transfer]
     typ = profile["type"]
     nodes = {}
     needed = 0
@@ -932,13 +939,16 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                 quantities.setdefault(note["entity"],[]).append((note["id"],"Scope  "+note["label"]))
             if note["kind"] in ("scope", "row_condition"):
                 quantities.setdefault(note["entity"], []).append((note["id"], note["label"]))
+    readings = {n["id"] for n in model.get("numerics", []) if n.get("role") == "reading"}
     for rank in range(columns):
+        width = widths[rank]
         group = [e for e in entities if ranks[e["id"]] == rank]
         group.sort(key=lambda e: groups[rank].index(e["id"]))
-        plans = [engine.fit(e["label"], typ["entity"] * size_scale, width - (4 if not route and columns>=5 else 12), y1 - y0,
+        label_size = max(6 if table else 0, typ["entity"] * size_scale)
+        plans = [engine.fit(e["label"], label_size, width - (4 if not route and columns>=5 else 12), y1 - y0,
                             min_pt=typ["min_pt"]) for e in group]
         measures = {}
-        for entity in group:
+        for entity, plan in zip(group, plans):
             lines = []
             for item_id, text in quantities.get(entity["id"], []):
                 note = max(typ["note"], 6)
@@ -957,10 +967,21 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                               "overflow": detail["overflow"]} for s in detail["lines"])
             # Pack short details side by side while retaining separate evidence IDs.
             if compact and rank == 1 and len(lines) >= 2 and len(lines)==len(quantities[entity["id"]]):
-                packed = []
+                if table and len(plan["lines"]) == 1:
+                    reading = [s for s in lines if s["id"] in readings]
+                    if len(reading) == 1:
+                        value = reading[0]
+                        a = engine.width(plan["lines"][0], plan["size"])
+                        b = engine.width(value["s"], value["size"])
+                        if a + b + 7 <= width - 10:
+                            plan["label_offset"] = -(b + 7) / 2
+                            value.update(beside_label=True, x_offset=(a + 7) / 2, height=0)
+                packed = []  # one source key per displayed value
                 row = []
                 used = 0
                 for line in lines:
+                    if line.get("beside_label"):
+                        continue
                     span = engine.width(line["s"],line["size"])
                     if row and used + 5 + span > width - 10:
                         packed.append((row,used))
@@ -979,17 +1000,21 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         dense = compact and rank == 1
         padding = 3 if dense else 8
         if dense:
-            heights = [max(14, plan["height"] + 5) + sum(s["height"] for s in measures[e["id"]])
+            if table and len(group) >= 6:
+                padding = 2
+            heights = [max(10 if table else 14, plan["height"] + (3 if table else 5)) + sum(s["height"] for s in measures[e["id"]])
                        for e,plan in zip(group,plans)]
         elif compact:
             heights = [max(n, 8*(len(groups[1])+1)) for n in heights]
         total = sum(heights) + padding * max(0, len(group) - 1)
         needed = max(needed, total + upper + lower)
-        x, y = x0 + rank * (width + gap), (y0 + upper + y1 - lower - total) / 2
+        x, y = x0 + sum(widths[:rank]) + rank * gap, (y0 + upper + y1 - lower - total) / 2
         for e, plan, height in zip(group, plans, heights):
             eid = e["id"]
             nodes[eid] = {"id": "n_" + eid, "cim": eid, "kind": e["kind"], "label": e["label"],
-                          "heading": (("Node " if model.get("meta", {}).get("derived_order") else "ID " if parallel else "Step ") +
+                          "heading": (("Node " if model.get("meta", {}).get("derived_order") else
+                                      "Record " if parallel and e.get("device_id") else
+                                      "ID " if parallel else "Step ") +
                                       str(e["order"])) if route else
                                      f"{chr(65 + ACTS.index(e['kind']))}  {e['kind'].title()}",
                           "x": x, "y": y, "w": width, "h": height,
@@ -998,7 +1023,22 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                           "overflow": plan["overflow"] or any(s["overflow"] for s in measures[eid])}
             if dense:
                 del nodes[eid]["heading"]
+                if "label_offset" in plan:
+                    nodes[eid]["label_offset"] = plan["label_offset"]
             y += height + padding
+    if not route and table:
+        cards=[n for n in nodes.values() if any(q.get("beside_label") for q in n["measurements"])]
+        if len(cards)>=2:
+            name=max(engine.width(n["lines"][0],n["size"]) for n in cards)
+            value=max(engine.width(q["s"],q["size"]) for n in cards
+                      for q in n["measurements"] if q.get("beside_label"))
+            if name+value+9<=min(n["w"] for n in cards)-10:
+                for n in cards:
+                    a=engine.width(n["lines"][0],n["size"])
+                    n["label_offset"]=(a-name-value-9)/2
+                    for q in n["measurements"]:
+                        if q.get("beside_label"):
+                            q["x_offset"]=(name-value+9+engine.width(q["s"],q["size"]))/2
     edges = layout.route_all(relations, nodes, ranks, profile)
     links = {r["id"]: r for r in relations}
     # Split endpoints along the border. Two methods entering one result must
@@ -1026,6 +1066,13 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         if e["cim"] in jumps:
             side, index = jumps[e["cim"]]
             lane = y0 + inset + pitch * index if side < 0 else y1 - inset - pitch * index
+            if route:
+                # Keep return tracks outside the entire node envelope, preserving their order.
+                room = max(24, pitch*1.5) + pitch*(lane_counts[side]-1-index)
+                if side<0:
+                    lane=max(lane, min(n["y"] for n in nodes.values())-room)
+                else:
+                    lane=min(lane, max(n["y"]+n["h"] for n in nodes.values())+room)
             out_slots = channels[ranks[link["src"]], "out"]
             in_slots = channels[ranks[link["dst"]], "in"]
             # Distinct vertical tracks in opposite halves of each column gap.

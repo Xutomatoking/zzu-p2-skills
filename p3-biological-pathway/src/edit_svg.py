@@ -116,6 +116,12 @@ def verify_evidence(reference, material_dir):
     start = lines[line - 1].find(quote)
     if start < 0:
         raise ValueError(f"Quote differs from {rel}:{line}")
+    context = lines[line-1]
+    if context.count(quote)>1:
+        raise ValueError("Ambiguous quote on the selected line. Include distinguishing context.")
+    prefix = context[:start].rstrip()
+    if re.search(r"(?:\b(?:no|not|never|without|neither|non[- ]?|no significant|no statistically significant)|并非|没有|未发现|不支持|未见|未|无|不)$",prefix,re.I):
+        raise ValueError("Evidence begins immediately after a negation. Cite the complete statement.")
     return dict(reference, sha256=hashlib.sha256(raw).hexdigest(), char_start=start,
                 char_end=start+len(quote), checked=True)
 
@@ -157,6 +163,11 @@ def verify_replacement(edit, ref):
     if re.fullmatch(r"[+−-]?(?:\d+(?:\.\d*)?|\.\d+)", text.strip()) and re.search(
             r"\d\s*(?:°|%|[a-zA-Z])", edit.get("before") or ""):
         raise ValueError("The old reading carries a unit. Preserve the unit in the replacement")
+    if len(text.split())>1 or re.search(r"[\u4e00-\u9fff]{3}",text):
+        matches=list(re.finditer(pattern,ref["quote"]))
+        if matches and all(re.search(r"(?:\b(?:no|not|never|without|neither)|并非|没有|未见|未|不|无)\s*$",
+                                     ref["quote"][:m.start()],re.I) for m in matches):
+            raise ValueError("The requested label omits a negation from the source")
     return "replacement_in_quote"
 
 
@@ -183,7 +194,7 @@ def publish(stage, out):
 
 
 def add_contract(result, case):
-    from kernel.contract import plan as route_fields
+    from kernel.contract import plan as route_fields, delivery_value, DELIVERIES
     rows = route_fields(case.get("output_contract", []))
     mapped = {"figure": "artifacts", "export": "export_checks", "sources": "sources",
               "uncertainty": "uncertainty", "citations": "sources", "entities": "change_log"}
@@ -191,7 +202,17 @@ def add_contract(result, case):
     for row in rows:
         field = row["field"]
         key = mapped.get(row["handler"], field if field in result else None)
-        if key:
+        if field in result and row["handler"]=="core":
+            answered += 1
+        elif row["handler"] in DELIVERIES:
+            value=delivery_value(row["handler"],result["artifacts"],result["export_checks"],
+                                 result["sources"],result["change_log"],field)
+            result[field]=value
+            if value and (field!="导出件" or (value["files"] and value["checks"])):
+                answered+=1
+            else:
+                result["uncertainty"].append({"reason":"contract_unresolved","field":field})
+        elif key:
             result[field] = result[key]
             answered += 1
         else:
@@ -428,6 +449,49 @@ def _abstract_export(svg, constraints, dpi):
     return checks
 
 
+def _horizontal_endpoints(tree,node,quote):
+    """Approve a reversed straight arrow only between two uniquely named original boxes."""
+    if not node.get("marker-end") or node.get("marker-start") or tree.xpath("//*[@transform or @style]|//*[local-name()='style']"):
+        return None
+    if re.search(r"\b(?:not|never|may|might|could|unless|if|no)\b|不|未|可能|[?？]",quote,re.I):
+        return None
+    loc=re.fullmatch(r"M\s*(-?[\d.]+)\s+(-?[\d.]+)\s*H\s*(-?[\d.]+)",node.get("d",""))
+    if not loc:
+        return None
+    x,y,u=map(float,loc.groups())
+    right=u>x
+    hits=[[],[]]
+    boxes=tree.xpath("//*[local-name()='rect' and @x and @y and @width and @height]")
+    if any(r.get("id")==node.get("id") and r!=node for r in tree.xpath("//*[@id]")):
+        return None
+    for rect in boxes:
+        try:a,b,w,h=[float(rect.get(k)) for k in ("x","y","width","height")]
+        except ValueError:return None
+        if not b<=y<=b+h:
+            continue
+        for j,gap in enumerate((x-a-w if right else a-x,a-u if right else u-a-w)):
+            if not 0<=gap<=min(w*.25,h*.25):
+                continue
+            names=[]
+            for label in rect.getparent().xpath("./*[local-name()='text' and @x and @y and not(*)]"):
+                try:lx,ly=float(label.get("x")),float(label.get("y"))
+                except ValueError:continue
+                if a<=lx<a+w and b<ly<=b+h and (label.text or "").strip():
+                    names.append(label.text.strip())
+            hits[j].append(names)
+    if any(len(side)!=1 for side in hits):
+        return None
+    matches=[]
+    for lhs in hits[0][0]:
+        for rhs in hits[1][0]:
+            if lhs.casefold()==rhs.casefold():
+                continue
+            expr=r"\bfrom\s+(?:the\s+)?"+re.escape(lhs)+r"\s+to\s+(?:the\s+)?"+re.escape(rhs)+r"(?![\w-])"
+            if len(re.findall(expr,quote,re.I))==1:
+                matches.append(dict(source=lhs,target=rhs,start=[x,y],end=[u,y]))
+    return matches[0] if len(matches)==1 else None
+
+
 def revise(args, case):
     if args.source.resolve().parent == args.out.resolve() or args.plan.resolve().parent == args.out.resolve():
         raise ValueError("Keep the revision output separate from original input files")
@@ -460,6 +524,14 @@ def revise(args, case):
         changes.append((node, field, old))
         mapped.append(dict(edit, element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
                            verification=check))
+    for (edit,node),row in zip(selected,mapped):
+        if row["verification"]=="reversed_line_requires_review" and not any(
+                other["field"] in ("#text","marker-end","marker-start") and
+                (other["field"]!="#text" or other["after"] in row["source"]["quote"])
+                for other in mapped):
+            bound=_horizontal_endpoints(tree,node,row["source"]["quote"])
+            if bound:
+                row.update(verification="named_endpoints_and_direction",endpoint_binding=bound)
     geometry, pending = [], []
     for edit,node in selected:
         if edit["field"] != "#text" or etree.QName(node).localname not in {"text","tspan"}:
@@ -485,6 +557,24 @@ def revise(args, case):
     validate_svg(tree)
     check_marker_targets(tree)
     amended = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
+    # Verify the actual serialized SVG as well as the working copy. Reversing an
+    # in-memory operation alone does not establish what the user received.
+    saved = etree.parse(io.BytesIO(amended), etree.XMLParser(resolve_entities=False,no_network=True))
+    restored = list(saved.iter())
+    originals = list(tree.iter())
+    if len(restored)!=len(originals):
+        raise ValueError("SVG element count changed")
+    for (node,field,old),row in reversed(list(zip(changes,mapped))):
+        index = originals.index(node)
+        copy = restored[index]
+        got = copy.text if field=="#text" else copy.get(field)
+        if copy.tag!=node.tag or got!=row["after"]:
+            raise ValueError("Serialized SVG does not match requested replacement")
+        row["serialized_index"]=index
+        row["readback"]=got
+        assign(copy,field,old)
+    if canonical(saved)!=before:
+        raise ValueError("Serialized SVG differs beyond declared edits")
     for node, field, old in reversed(changes):
         assign(node, field, old)
     if canonical(tree) != before:
@@ -515,7 +605,9 @@ def revise(args, case):
                 (stage / ("figure" + suffix)).unlink(missing_ok=True)
         audit = dict(source=args.source.name, source_sha256=hashlib.sha256(original).hexdigest(),
                      output_sha256=hashlib.sha256(amended).hexdigest(), unchanged_after_reversal=True,
-                     edits=mapped)
+                     plan_sha256=hashlib.sha256(args.plan.read_bytes()).hexdigest(),
+                     restored_c14n_sha256=hashlib.sha256(before).hexdigest(),
+                     serialized_verified=True, edits=mapped)
         dump(stage / "edit_log.json", audit)
         dump(stage / "provenance.json", {"edits": mapped, "evidence": evidence})
         unknown = [dict(id=key, **source) for key, source in evidence.items()
@@ -579,7 +671,7 @@ def run_case(case, input_dir, out_dir, stage="auto"):
         if stage != "prepare":
             return revise(SimpleNamespace(source=paths[0], plan=paths[1], out=out, dpi=int(dpi)), case)
         status, code, reason = "prepared", None, "已定位原稿与修订计划，正式构建时核对引文与旧值。"
-    except (ValueError, KeyError, TypeError, OSError, etree.Error) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError, etree.Error) as exc:
         status, code, reason = "failed", "parse_error:svg", str(exc)
     result = {"case_id": case.get("case_id") or "unknown", "workflow": "svg_revision",
               "status": status, "reason_code": code, "reason": reason,
