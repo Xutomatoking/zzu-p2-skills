@@ -98,6 +98,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 - 关系方向以材料句子为准：`A 抑制 B` 不能画成 `B 抑制 A`；被动句（`X is bound by Y`）方向是 `Y → X`。
 - 数值与单位一起引：`2.4-fold`、`P = 0.003`、`24 h`、`1% O2`；单位不许「顺手统一」。
 - 仅当同一句同时指出两个端点、机制动词和未确定表述时，绘制未定连接。
+- 未定关系默认不标方向。仅当工单明确指定虚线箭头、完整引文能重切且主客体和作用词清楚时，才画带问号的虚线开放箭头。例句为 “Whether AMP2 activates REC3 remains unknown.”，工单可写 “Use a dashed arrow for the unresolved route.”。此时箭头只说明被检验的假设方向，关系表仍为 unknown 和 inferred。因果不清的关联、共现、否定句或方向相反的引文不能据此画出假设箭头。检查 qa.hypothesis_arrows，确认导出 SVG 的两个端点、问号和箭头均已核对。复杂复句或含糊指令需人工复核。
 - 没有页码就用段落 locator（`S1:p3#para07`），不许编页码。
 
 ## Status 判定
@@ -114,6 +115,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 | 输入异常 | 行为 |
 |---|---|
 | 无文字层 / 扫描件 | 标 `no_text_layer`，输出 `failed` 或 `partial`，绝不臆造实体 |
+| 缺少可读正文 | 保留 failed 和 no_readable_material，在契约字段中标注 unresolved，覆盖项数为零 |
 | 字段名不认识 | 关键词表兜底 + 通用 handler，仍写满该字段并在 `_contract_report` 标 `fallback` |
 | 实体太多 / 标签太长 | 先降字号到 `min_pt`，再减少 `max_entities`，仍放不下就报 `geometry` 失败 |
 | 宿主无中文字体 | `fonts.json` 记录实际字体；中文标签有风险时写进 `uncertainty` |
@@ -176,3 +178,15 @@ python src/reproduce.py --input examples/revision --out output-revision --work w
 若勘误禁止移动原标注，在 plan.json 顶层设 `"lock_positions": true`。默认对带平移、正向缩放或相应对角 matrix 的嵌套组，将文字、矩形框、线段、圆及简单水平垂直路径换到根坐标核对。仅当孤立的 Arial 或 Helvetica 单行 ASCII 标签右端越界且左移后仍有空位时，反算原图层的 x，保留原组、变换、字号和纵坐标。检查 result.json 的 qa.layer_geometry 中的面板范围和估计文字框，并在 PDF 中逐项复查。若旋转、样式、歧义面板或相邻图元妨碍判定，保留原坐标并报告 layer_geometry_unverified。此时需要人工核对排版。
 
 直接修改 SVG 几何属性不予通过。数值或连接发生改变时，从原数据表和坐标尺度或连接模型重新生成，并核对关联标签。
+
+## 并列成员与先后关系
+
+对于符号化模块清单，可直接读取如 `FRAME 包含 SRC、AMP 和 OUT。` 或 `FRAME contains SRC, AMP, and OUT.` 的完整陈述。按原文逐个核对父节点和成员，顺序由独立的“先于”或 precedes 语句决定。逗号次序本身不代表先后。含选择、否定、推测或未标明身份的成员须人工核实。
+
+严格先后关系或逐层包含关系形成闭环时，脚本将环上的边及其引文列入 uncertainty，分别标注 precedes_cycle 或 contains_cycle，并以 partial 返回仍有依据的图稿。单独检查这些边，不按文档顺序猜测哪条应当删除。机制反馈可形成回路。
+
+## 实体读数与连线复查
+
+在 numerics 中用 entity 填写实体 ID，value 用字符串保留符号和小数位，unit 保持原文大小写，source.quote 逐字引用同时写明实体和读数的句子。简单独立句如“AMP1 的延时为 4.50 ms。”可自动关联。读数和单位会显示在实体标签下方。多实体引文、条件歧义或与引文不符的读数需复查 measurement_not_grounded。没有实体归属的背景数值留在来源记录中。复杂条件、样本量或跨句引文须人工判断。
+
+对照 export_checks 中的 svg.missing_readings 和 pdf.text_token_check.missing_readings 检查源图及 PDF。另在 qa.panels 的 geometry.overlaps 核查穿框、端点过近或重合的路径。密集图仍可能出现交叉，需放大预览逐条追踪箭头、抑制端和未定关系。勘误中，根层首个覆盖整个 viewBox 的背景矩形与独立面板重合时，优先按面板核对。多个候选面板仍须人工确认。

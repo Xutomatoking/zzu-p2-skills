@@ -68,3 +68,13 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 调序时可在 reorder 操作中明确加上 `"update_references":true`。脚本按原始页号到最终页号一次更新正文、表格及演讲备注中的“见第5页”“回到第3页”“与第5页相比”等中文数字页码导航，记录在 edit_log.page_references。当前支持阿拉伯数字，依赖上下文判断。标有论文、文献、附录等来源的句子跳过。动态域、无提示词或指代含混的引用需人工复核。默认保留原页码。
 
 缩写时检查比较双方是否互换、否定词是否移到另一句以及正负相关是否颠倒。拒绝时保留原文，检查编辑记录。
+
+## 定位与拒绝记录
+
+若没有手工提供该页引文，已接受的 chart_point 优先用包含类别、数值和单位的来源上下文，shorten 可用独立材料中唯一命中的缩写前原句。检查 slide_evidence.json 的 operation、slide_id 及字符范围。同页有多项操作时，页级只选一条代表证据，其他对象仍需逐项核对。存在独立材料时，同时改号换图也会在材料中核实完整新编号，图 20 无法证明图 2。
+
+在 `edit_log.rejected` 查原始操作和原因。单项被拒后其他安全操作仍可执行。全部被拒时保留原稿文件的完整字节，并返回 `partial`。缩写会按顺序核对常见组名与数值，例如甲乙组、对照组、英文 Group A 和 Group B。若出现 `group_assignment_changed`，请回到原文核实每项观测属于哪组。组名缩写、少见地名和自由改写仍需人工复核。
+
+更换图号需同时给出完整旧编号和新编号。Figure 1、Figure 10、Figure 1a 是三个不同的引用。只找到编号前缀时报告 `original_reference_not_found` 或 `replacement_reference_not_found`。用同一工单更换图片及编号时，若编号未核实，两项均不执行。
+
+原生图表修订还核对类别边界。遇到 `category_not_standalone`，请确认来源是否把短名称嵌在较长类别中，例如“北站”和“西北站”。建议将每条更正独立成句，以明确的类别开头，紧接系列名称、准确数值和单位。含复杂分隔、简称或单位换算的记录需人工核对。图表点或表格的 `paper_issue` 标明未通过此项的候选引文。

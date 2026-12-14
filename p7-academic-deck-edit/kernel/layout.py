@@ -103,6 +103,53 @@ def size_nodes(entities: list[dict], engine: TextEngine, size_pt: float,
 
 
 # ------------------------------------------------------------ panel layout
+def _family_rows(columns, families):
+    """Reserve a rectangular block for direct siblings, including empty cells.
+
+    A sequence can span several ranks. Compressing each column independently
+    then slides unrelated children into the first family's outline.
+    """
+    col = {key: rank for rank, ids in columns.items() for key in ids}
+    rows = {}
+    occupied = set()
+    # Process parents from left to right, then top to bottom within a rank.
+    for parent in [key for rank in sorted(columns) for key in columns[rank]]:
+        if parent not in families:
+            continue
+        ids = families[parent]
+        if any(key in rows for key in ids):
+            return {}  # shared children require an explicit geometry check
+        slots = {r: [key for key in items if key in ids] for r, items in columns.items()}
+        depth = max(map(len, slots.values()))
+        left, right = min(col[key] for key in ids), max(col[key] for key in ids)
+        start = 0
+        while any((r, y) in occupied for r in range(left, right+1) for y in range(start, start+depth)):
+            start += 1
+        for r in range(left, right+1):
+            occupied.update((r, y) for y in range(start, start+depth))
+            rows.update({key: start+j for j, key in enumerate(slots.get(r, []))})
+    for key, rank in col.items():
+        if key not in rows:
+            y = 0
+            while (rank, y) in occupied:
+                y += 1
+            occupied.add((rank, y))
+            rows[key] = y
+    # In a pure parent column, align each parent with a middle child. Avoid
+    # shifting a column shared with unrelated groups or spanning other ranks.
+    for rank in sorted(columns, reverse=True):
+        keys = columns[rank]
+        if not all(k in families for k in keys):
+            continue
+        if any(set(keys) != ids and min(col[k] for k in ids) <= rank <= max(col[k] for k in ids)
+               for ids in families.values()):
+            continue
+        target = {key: sorted(rows[k] for k in families[key])[len(families[key])//2] for key in keys}
+        if len(set(target.values())) == len(keys):
+            rows.update(target)
+    return rows
+
+
 def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
                  engine: TextEngine, profile: dict, cim: dict,
                  size_scale: float = 1.0, rank_override: dict | None = None) -> dict:
@@ -132,10 +179,12 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     if profile.get("id") in ("p1","p3"):
         for n in cim.get("numerics",[]):
             node = nodes.get(n.get("entity"))
-            if node and n.get("unit") in ("fold","mL") and n.get("value"):
+            label = n.get("display_text") if profile.get("id") == "p1" else None
+            if profile.get("id") == "p3" and n.get("unit") in ("fold","mL") and n.get("value"):
                 label = str(n["value"])+("-fold" if n["unit"]=="fold" else " mL")
                 if n.get("condition"):
                     label += " ("+n["condition"]+")"
+            if node and label:
                 pt = float(typ["note"])
                 height = engine.line_height(pt,1.25)
                 node.setdefault("measurements",[]).append(dict(id=n["id"],s=label,size=pt,height=height))
@@ -181,18 +230,27 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     if single_band:
         band_pad = 2 * gap_y
 
-    if profile.get('id')=='p1' and any(r.get('type')=='contains' for r in relations):
+    families = {}
+    if profile.get("id") == "p1":
+        for rel in relations:
+            if rel.get("type") == "contains" and rel["src"] in nodes and rel["dst"] in nodes:
+                families.setdefault(rel["src"], set()).add(rel["dst"])
+    if families:
         band_pad = max(band_pad,16)
+
+    def row_map(columns):
+        return _family_rows(columns, families) if families and len(zones_present) == 1 else {}
 
     def row_heights(columns, zone):
         heights = []
+        reserved = row_map(columns)
         for ids in columns.values():
             members = [nodes[i] for i in ids if nodes[i]["zone"] == zone]
             for row, node in enumerate(members):
-                if row == len(heights):
-                    heights.append(node["h"])
-                else:
-                    heights[row] = max(heights[row], node["h"])
+                row = reserved.get(node["cim"], row)
+                while row >= len(heights):
+                    heights.append(0)
+                heights[row] = max(heights[row], node["h"])
         return heights
 
     def measure(columns):
@@ -233,8 +291,17 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         if best:
             _, by_rank, col_w, band_h, total_w, total_h = best
 
+    base_height = total_h
     # Reuse spare height after folding dense ranks, keeping arrowheads away
     # from the horizontal tracks that cross between compartment bands.
+    if profile.get("id") == "p1" and zones_present and total_h < avail_h:
+        # Leave room above the nodes for zone names, return tracks and bar tips.
+        band_pad += min((avail_h-total_h)/len(zones_present), max(0, 50-band_pad))
+        col_w, band_h, total_w, total_h = measure(by_rank)
+        gaps = sum(max(0, len(row_heights(by_rank, z))-1) for z in zones_present) + len(zones_present)-1
+        if gaps:
+            gap_y += min(max(0, avail_h-total_h)/gaps, 18)
+            col_w, band_h, total_w, total_h = measure(by_rank)
     if profile.get("id") == "p3" and len(zones_present) > 1 and total_h < avail_h:
         band_pad += min((avail_h-total_h)/len(zones_present), max(0,20-band_pad))
         col_w, band_h, total_w, total_h = measure(by_rank)
@@ -250,7 +317,10 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         cursor += col_w[r] + gap_x
     usable_w = cursor - gap_x + gutter
     y_band = y0
+    if profile.get("id") == "p1":
+        y_band += max(0, avail_h-total_h)/2
     bands = []
+    reserved = row_map(by_rank)
     for z in zones_present:
         h = band_h[z]
         bands.append({"id": "band_%s" % z, "zone": z,
@@ -264,11 +334,11 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
             ids = [i for i in by_rank[r] if nodes[i]["zone"] == z]
             if not ids:
                 continue
-            top = y_band + band_pad / 2
             for row, i in enumerate(ids):
+                row = reserved.get(i, row)
+                top = y_band + band_pad / 2 + sum(rows[:row]) + gap_y * row
                 nodes[i]["x"] = round(col_x[r] + (col_w[r] - nodes[i]["w"]) / 2, 2)
                 nodes[i]["y"] = round(top + (rows[row] - nodes[i]["h"]) / 2, 2)
-                top += rows[row] + gap_y
         # keep every node inside its own band (clamp, then report if it had to move)
         for r in ranks:
             for i in [x for x in by_rank[r] if nodes[x]["zone"] == z]:
@@ -285,11 +355,21 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
                            nodes[i]["x"] + nodes[i]["w"], nodes[i]["y"] + nodes[i]["h"]]
 
     edges = route_all(relations, nodes, rank, profile, bounds=(x0, y0, x1, y1))
+    if profile.get("id") == "p1":
+        # Prefer tracks within the diagram instead of detours to the page edge.
+        limit = min(y1, y0 + (avail_h+total_h)/2)
+        _separate_routes(edges, relations, nodes, (x0, max(y0,limit-total_h), x1, limit), schematic=True)
     if profile.get("id") == "p3":
         _separate_routes(edges, relations, nodes, (x0, y0, x1, y1))
-    return {"nodes": list(nodes.values()), "edges": edges, "bands": bands,
+    outlines = []
+    for parent, ids in families.items():
+        boxes = [nodes[key]["box"] for key in ids]
+        bounds = [min(b[0] for b in boxes)-3, min(b[1] for b in boxes)-3,
+                  max(b[2] for b in boxes)+3, max(b[3] for b in boxes)+3]
+        outlines.append({"parent": parent, "members": sorted(ids), "box": bounds})
+    return {"nodes": list(nodes.values()), "edges": edges, "bands": bands, "outlines": outlines,
             "rank": rank, "area": [x0, y0, x1, y1],
-            "needed_height": round(total_h, 2),
+            "needed_height": round(base_height if profile.get("id") == "p1" else total_h, 2),
             "overflow": {"width": max(0.0, total_w - avail_w),
                          "height": max(0.0, total_h - avail_h),
                          "shrink": round(size_scale, 3)}}
@@ -435,7 +515,7 @@ def _bend_collision(s,t):
     return any((x-u)**2 + (y-v)**2 < 16 for x,y in (s[:2],s[2:]) for u,v in (t[:2],t[2:]))
 
 
-def _separate_routes(edges, relations, nodes, bounds):
+def _separate_routes(edges, relations, nodes, bounds, schematic=False):
     """Choose orthogonal candidates with free ports and clear node interiors."""
     links = {r["id"]: r for r in relations}
     occupied, ports = [], []
@@ -445,17 +525,22 @@ def _separate_routes(edges, relations, nodes, bounds):
         link = links[edge["cim"]]
         return nodes[link["src"]]["box"], nodes[link["dst"]]["box"]
 
-    def candidates(box):
+    def candidates(box, paired):
         x, y, u, v = box
         cx, cy = (x+u)/2, (y+v)/2
-        for delta in (0, -8, 8):
+        if schematic:
+            cx, cy = round(cx, 2), round(cy, 2)
+        # A pair of parallel links needs two clear ports even on a short box.
+        offsets = (-3.7, 3.7, 0, -8, 8) if paired and v-y >= 14.5 else (0, -8, 8)
+        for delta in offsets:
             for a, b, dx, dy in ((x, cy+delta, -1, 0), (u, cy+delta, 1, 0),
                                  (cx+delta, y, 0, -1), (cx+delta, v, 0, 1)):
-                if delta and (dx and v-y < 22 or dy and u-x < 22):
+                if abs(delta) == 8 and (dx and v-y < 22 or dy and u-x < 22):
                     continue
                 if not (left <= a+6*dx <= right and top <= b+6*dy <= bottom):
                     continue
-                yield (a, b), (dx, dy), sum((a-i)**2+(b-j)**2 < 49 for i,j in ports)*50000 + abs(delta)
+                penalty = 10 if paired and not delta else abs(delta)
+                yield (a, b), (dx, dy), sum((a-i)**2+(b-j)**2 < 49 for i,j in ports)*50000 + penalty
 
     def paths(a, b, p, q):
         x, y = a
@@ -497,9 +582,11 @@ def _separate_routes(edges, relations, nodes, bounds):
     def route(edge):
 
         source, target = ends(edge)
+        paired = schematic and any(other is not edge and ends(other) in (
+            (source, target), (target, source)) for other in edges)
         best, choice = float("inf"), edge["pts"]
-        for a, p, cost in candidates(source):
-            for b, q, penalty in candidates(target):
+        for a, p, cost in candidates(source, paired):
+            for b, q, penalty in candidates(target, paired):
                 if cost + penalty >= best:
                     continue
                 for path in paths(a,b,p,q):
@@ -590,6 +677,13 @@ def _mid(pts: list) -> list:
 def geometry_qa(panel: dict, canvas: tuple, margins: float) -> dict:
     nodes = panel["nodes"]
     overlaps = []
+    for j, group in enumerate(panel.get("outlines", [])):
+        for node in nodes:
+            if node["cim"] not in group["members"] and _through_box(node["box"], group["box"]):
+                overlaps.append({"a": group["parent"], "b": node["id"], "kind": "unrelated_group_member"})
+        for other in panel["outlines"][:j]:
+            if _through_box(group["box"], other["box"]):
+                overlaps.append({"a": group["parent"], "b": other["parent"], "kind": "overlapping_groups"})
     for i in range(len(nodes)):
         for j in range(i + 1, len(nodes)):
             a, b = nodes[i]["box"], nodes[j]["box"]
@@ -602,7 +696,8 @@ def geometry_qa(panel: dict, canvas: tuple, margins: float) -> dict:
                  if n["box"][0] < -0.5 or n["box"][1] < -0.5
                  or n["box"][2] > canvas[0] + 0.5 or n["box"][3] > canvas[1] + 0.5]
     overflow = [n["id"] for n in nodes if n.get("overflow")]
-    crossings = _count_crossings(panel["edges"])
+    hits = _crossing_points(panel["edges"])
+    crossings = len(hits)
     ports, tracks = [], []
     for e in panel["edges"]:
         if not e.get("routed"):
@@ -631,7 +726,7 @@ def geometry_qa(panel: dict, canvas: tuple, margins: float) -> dict:
             if b[1] < band["y"] - 1.0 or b[3] > band["y"] + band["h"] + 1.0:
                 outside.append(n["id"])
     return {"overlaps": overlaps, "offcanvas": offcanvas, "text_overflow": overflow,
-            "edge_crossings": crossings, "min_font_pt": round(min_pt, 2),
+            "edge_crossings": crossings, "crossing_points":hits, "min_font_pt": round(min_pt, 2),
             "outside_band": outside, "clamped": [n["id"] for n in nodes if n.get("clamped")],
             "node_count": len(nodes), "edge_count": len(panel["edges"])}
 
@@ -642,34 +737,40 @@ def _segments(edge: dict):
         yield (pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
 
 
-def _count_crossings(edges: list[dict]) -> int:
-    segs = []
-    for e in edges:
-        for s in _segments(e):
-            segs.append((e["id"], s))
-    count = 0
-    for i in range(len(segs)):
-        for j in range(i + 1, len(segs)):
-            if segs[i][0] == segs[j][0]:
+def _crossing_points(edges):
+    segments=[(e["id"],s) for e in edges for s in _segments(e)]
+    results=[]
+    for i,(first,s) in enumerate(segments):
+        for second,t in segments[i+1:]:
+            if first==second:
                 continue
-            if _intersect(segs[i][1], segs[j][1]):
-                count += 1
-    return count
+            point=_crossing_point(s,t)
+            if point is not None:
+                results.append(dict(edges=[first,second],point_pt=[round(k,4) for k in point]))
+    return results
 
 
-def _intersect(a, b) -> bool:
-    ax1, ay1, ax2, ay2 = a
-    bx1, by1, bx2, by2 = b
-    a_h = abs(ay1 - ay2) < 0.5
-    b_h = abs(by1 - by2) < 0.5
-    if a_h and b_h:
-        return False
-    if not a_h and not b_h:
-        return False
-    if a_h:
-        hy, hx1, hx2 = ay1, min(ax1, ax2), max(ax1, ax2)
-        vx, vy1, vy2 = bx1, min(by1, by2), max(by1, by2)
-    else:
-        hy, hx1, hx2 = by1, min(bx1, bx2), max(bx1, bx2)
-        vx, vy1, vy2 = ax1, min(ay1, ay2), max(ay1, ay2)
-    return hx1 + 0.5 < vx < hx2 - 0.5 and vy1 + 0.5 < hy < vy2 - 0.5
+def _count_crossings(edges):
+    return len(_crossing_points(edges))
+
+
+def _crossing_point(a,b):
+    """Interior intersection in page coordinates, excluding shared endpoints."""
+    x,y,end_x,end_y=a
+    u,v,last_u,last_v=b
+    dx,dy=end_x-x,end_y-y
+    du,dv=last_u-u,last_v-v
+    det=dx*dv-dy*du
+    if abs(det)<1e-10:
+        return None
+    t=((u-x)*dv-(v-y)*du)/det
+    k=((u-x)*dy-(v-y)*dx)/det
+    if not (0<t<1 and 0<k<1):
+        return None
+    if min(t,1-t)**2*(dx*dx+dy*dy)<=.25 or min(k,1-k)**2*(du*du+dv*dv)<=.25:
+        return None
+    return x+t*dx,y+t*dy
+
+
+def _intersect(a,b):
+    return _crossing_point(a,b) is not None

@@ -1,0 +1,224 @@
+{
+  "task": "p1",
+  "control": {
+    "id": "base",
+    "name": "BASE arm - naive figure (ablation)",
+    "challenge": "ablation",
+    "kind": "figure",
+    "cim_mode": "naive",
+    "evidence": false,
+    "canvas": {
+      "w_mm": 180,
+      "h_mm": 120,
+      "dpi": 150,
+      "margin_mm": 5,
+      "bg": "#FFFFFF"
+    },
+    "type": {
+      "title": 8.5,
+      "entity": 7.0,
+      "note": 6.0,
+      "panel": 9.0,
+      "zone_label": 6.0,
+      "leading": 1.25,
+      "min_pt": 5.5
+    },
+    "stroke": {
+      "box": 0.7,
+      "flow": 0.9,
+      "hair": 0.35,
+      "zone": 0.5
+    },
+    "palette": [
+      "#777777"
+    ],
+    "layout": {
+      "grammar": "grid",
+      "gap_x": 10,
+      "gap_y": 7,
+      "node_pad_x": 5,
+      "node_pad_y": 3,
+      "max_node_pt": 64,
+      "title": false,
+      "legend": false,
+      "footnote": false,
+      "auto_panels": false,
+      "zones": "off",
+      "kind_order": []
+    },
+    "cim": {
+      "max_entities": 12,
+      "default_zone": "main",
+      "kind_rules": [],
+      "zone_rules": [],
+      "zone_labels": {
+        "main": "Main"
+      },
+      "legend_order": []
+    },
+    "exports": {
+      "formats": [
+        "png"
+      ],
+      "dpi": 150,
+      "preview_dpi": 150
+    },
+    "qa": {
+      "min_font_pt": 5.5,
+      "max_overlaps": 0,
+      "max_text_overflow": 0,
+      "max_offcanvas": 0,
+      "max_edge_crossings": 99
+    }
+  },
+  "reference": {
+    "entities": [
+      {
+        "id": "E1",
+        "label": "HIF-1alpha",
+        "kind": "transcription_factor",
+        "zone": "cytosol"
+      },
+      {
+        "id": "E2",
+        "label": "PHD2",
+        "kind": "hydroxylase",
+        "zone": "cytosol"
+      },
+      {
+        "id": "E3",
+        "label": "VHL",
+        "kind": "ubiquitin_ligase",
+        "zone": "cytosol"
+      },
+      {
+        "id": "E4",
+        "label": "ARNT",
+        "kind": "transcription_factor",
+        "zone": "nucleus"
+      },
+      {
+        "id": "E5",
+        "label": "VEGFA",
+        "kind": "target_gene_product",
+        "zone": "nucleus"
+      },
+      {
+        "id": "E6",
+        "label": "VEGFR2",
+        "kind": "receptor",
+        "zone": "membrane"
+      },
+      {
+        "id": "E7",
+        "label": "LDHA",
+        "kind": "target_gene_product",
+        "zone": "nucleus"
+      },
+      {
+        "id": "E8",
+        "label": "Hypoxia",
+        "kind": "stimulus",
+        "zone": "outside"
+      },
+      {
+        "id": "E9",
+        "label": "Proteasome",
+        "kind": "complex",
+        "zone": "cytosol"
+      }
+    ],
+    "relations": [
+      {
+        "src": "E8",
+        "dst": "E2",
+        "type": "inhibits"
+      },
+      {
+        "src": "E2",
+        "dst": "E1",
+        "type": "modifies"
+      },
+      {
+        "src": "E3",
+        "dst": "E1",
+        "type": "binds"
+      },
+      {
+        "src": "E3",
+        "dst": "E1",
+        "type": "degrades"
+      },
+      {
+        "src": "E1",
+        "dst": "E4",
+        "type": "binds"
+      },
+      {
+        "src": "E1",
+        "dst": "E5",
+        "type": "activates"
+      },
+      {
+        "src": "E1",
+        "dst": "E7",
+        "type": "activates"
+      },
+      {
+        "src": "E1",
+        "dst": "E3",
+        "type": "activates"
+      },
+      {
+        "src": "E5",
+        "dst": "E6",
+        "type": "activates"
+      },
+      {
+        "src": "E1",
+        "dst": "E9",
+        "type": "flows_to"
+      }
+    ],
+    "numerics": [
+      {
+        "value": "21",
+        "unit": "% O2"
+      },
+      {
+        "value": "1",
+        "unit": "% O2"
+      },
+      {
+        "value": "24",
+        "unit": "h"
+      },
+      {
+        "value": "2.4",
+        "unit": "fold"
+      },
+      {
+        "value": "0.003",
+        "unit": "P"
+      },
+      {
+        "value": "3",
+        "unit": "donors"
+      }
+    ],
+    "unknown_relations": 1,
+    "legend_kinds": [
+      "stimulus",
+      "hydroxylase",
+      "ubiquitin_ligase",
+      "transcription_factor",
+      "target_gene_product",
+      "receptor"
+    ]
+  },
+  "inputs": [
+    "case.json",
+    "task.md",
+    "material.md"
+  ]
+}
