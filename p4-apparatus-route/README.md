@@ -26,6 +26,30 @@ python src/reproduce.py --input examples/branch --out output-branch --work work-
 
 ## 核查产物
 
-核对储液槽、流通池、探测器和记录器的顺序。第一条边传递物料，后两条边传递信号。 主图使用同一套坐标导出 SVG、PDF、PNG 和 TIFF。位图分辨率为 600 dpi。实际字体、证据和自检结果分别记录在 `output/fonts.json`、`output/provenance.json` 和 `output/selfcheck.md`。
+核对储液槽、流通池、探测器和记录器的顺序。第一条边传递物料，后两条边传递信号。主图使用同一套坐标导出 SVG、PDF、PNG 和 TIFF。主图默认 600 dpi，预览默认 150 dpi，俯视附图默认 300 dpi。工单要求更高的 `constraints.min_dpi` 时，按要求提高对应图片的实际渲染分辨率。检查 `result.json` 的 `export_checks.png_readback` 可逐件确认像素、元数据和按 PDF 页面尺寸反算的分辨率。实际字体、证据和自检结果分别记录在 `output/fonts.json`、`output/provenance.json` 和 `output/selfcheck.md`。
 
 [内核方法](docs/method.md) · [示例 A/B 实测](docs/ab.md)
+
+## 俯视图尺寸和比例
+
+使用带毫米坐标与占地尺寸的设备表时，`constraints.canvas_mm` 的宽高同时作用于主图与附图。打开 `plan.svg` 和 `plan.pdf` 检查占位框及旁表，按 `export_checks.plan_page` 核对实际尺寸。未指定画幅时沿用默认附图尺寸。
+
+俯视图的图元坐标以磅为单位。记 `qa.plan_view.points_per_mm` 为 s，`qa.plan_view.transform` 提供四个参照值。源表左下角为 (x, y)，占位尺寸为 (w, h)。对应 SVG 矩形的左边界为 `left_pt + (x - x_min_mm) × s`，上边界为 `top_pt + (y_max_mm - y - h) × s`，宽高分别为 `w × s` 和 `h × s`。纸面中的比例只表示设备占位，无法推出管线长度。
+
+## 原位修订示例
+
+下例是教学片段。实际运行时请从工单和 SVG 逐项核实原值、原句和目标。保留原件，在工作区的输入副本中增加 `plan.json`。在 `case.json` 中增加 `"svg_revision":{"source":"setup.svg","plan":"plan.json"}`，保留其他字段。若 `notes.md` 第 1 行明确写着 “Water flows from Tank to Meter.”，原图的两个独立设备框内分别有 Tank 与 Meter 文字，且原折线从右侧 Meter 错指左侧 Tank，计划可写成以下形式。
+
+```json
+{
+  "evidence": {"flow": {"file": "notes.md", "line": 1, "quote": "Water flows from Tank to Meter."}},
+  "edits": [{"id": "feed", "field": "d", "before": "M260 60 H190 V100 H140",
+             "after": "M140 100 H190 V60 H260", "evidence": "flow"}]
+}
+```
+
+按同一入口运行 `python src/reproduce.py --input input-copy --out output --work work`。普通文字修订可单列 `field` 为 `#text` 的记录，`before` 和 `after` 分别填写原标签和引文中确有的新标签。方向修订只核验已有三角末端箭头的实线物料折线，需保留每个折点。脚本以 XML 规范化比对未改部分，再读取两版 PDF 中的矢量线段、箭头及文字框。成功时在 `result.json` 的 `qa.rendered_directions` 核对端点，`edit_log.json` 查看原件与成稿哈希及引文，`figure.svg` 保留可编辑结构。
+
+简单折线可用 PyMuPDF。复杂图稿可能需要 librsvg、CairoSVG 或 Chromium，脚本按可用环境选择渲染器。若文字转曲、端点同名、连接不在设备框边界、曲线或标记无法唯一核验，须回看原件并说明限制。交付前打开 PDF 与 PNG 复核，尤其检查同色遮挡与缺字。
+
+在 `qa.crossing_points` 查看两条路线的编号和相交坐标。位置按页面左上原点给出，单位为磅。交叉不表示接口。俯视附图中的 `plan_device_1` 等组可整体选中设备框与原始编号，`plan_key_1` 等组保留同一设备的表格信息。修改布局后请同步复核图形、尺寸和表格。

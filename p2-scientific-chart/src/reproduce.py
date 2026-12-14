@@ -36,7 +36,7 @@ def main() -> int:
         case = read_json(os.path.join(args.input, "case.json"), default={})
         if isinstance(case, dict) and "svg_revision" in case:
             if profile.get("id")=="p2":
-                from chart_revision import run_case
+                from bar_revision import run_case
             else:
                 from edit_svg import run_case
             result = run_case(case, args.input, args.out, args.stage)

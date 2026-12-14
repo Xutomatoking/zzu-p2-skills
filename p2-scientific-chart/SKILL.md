@@ -1,6 +1,6 @@
 ---
 name: p2-scientific-chart
-description: 从科研观测或汇总表制作可编辑图表，计算有依据的均值与误差，标注缺报，并在已有 SVG 上按工单局部修订。
+description: 从科研 CSV、XLSX 或 JSON 观测与汇总表制作可编辑图表，核对分组、系列图例、均值、SD、SE、CI 和样本量，导出 SVG、PDF、PNG，并支持已有 SVG 的局部修订。
 ---
 
 # 科研数据图表
@@ -11,7 +11,32 @@ description: 从科研观测或汇总表制作可编辑图表，计算有依据�
 
 先读任务、原表及修订说明，确定原始观测还是已汇总数据、单位、图型、组序、分母和误差定义。按工单选择下面的路径。所有生成的临时配置、统计记录和修改脚本都放在工作目录。
 
-- **原始观测或汇总点图。** `src/interval_chart.py` 从真实 CSV/TSV 读取指定列。在 raw 模式中，每组算术平均按有效观测计算，SD 使用 n−1，SE 为 SD/√n；summary 模式直接采用已报告的均值、误差和样本量。先确认独立观测、重复测量和权重的含义。适合单因子、互不连线的均值点图。指定的排序、单位与误差类型均从工单取得。例如：
+### 先选入口
+
+1. 原工单指定了 `interval_chart` 或 `svg_revision`，或要求默认的分组倍数柱状图时，运行下方的 `src/reproduce.py`。
+2. 工单只附原表和绘制要求时，若适用均值点图，在 `/app/work/plot.json` 写入从真实材料核定的列名和参数。下面为自编配置示例，正式绘制时替换为实际路径、工作表和列。保留输入目录原样。
+
+```json
+{
+  "interval_chart": {
+    "source": "data.xlsx", "sheet": "Summary", "mode": "summary",
+    "group": "visit", "series": "arm", "value": "mean",
+    "error_column": "SEM", "error_kind": "SE", "n_column": "N",
+    "unit": "μg/L", "title": "Concentration by visit"
+  },
+  "constraints": {"canvas_mm": [160, 94], "min_font_pt": 7, "dpi": 300}
+}
+```
+
+```bash
+python3 /skills/weekly-skill/src/plot_case.py --plan /app/work/plot.json --input /input --work /app/work --out /app/output
+```
+
+计划只补充原任务未给出的绘图参数。程序从原 `case.json` 读取案例编号、交付字段和约束。计划不得替换已给定的要求。运行后核对 `result.json`、`statistics.json` 和预览；复跑时将 `--plan` 指向原输出的 `chart_recipe.json`，另选空的输出目录。只调用 `interval_chart.py` 可快速制图，完整工单和导出检查使用上述两个入口。
+
+### 数据与编辑路径
+
+- **原始观测或汇总点图。** `src/interval_chart.py` 从真实 CSV、TSV、XLSX 或 JSON 读取指定列。在 raw 模式中，每组算术平均按有效观测计算，SD 使用 n−1，SE 为 SD/√n；summary 模式直接采用已报告的均值、误差和样本量。先确认独立观测、重复测量和权重的含义。支持按组别和系列拆分的均值点图。指定的排序、单位与误差类型均从工单取得。例如：
 
   ```bash
   python3 /skills/weekly-skill/src/interval_chart.py /input/observations.csv --mode raw --group station --value level --unit cm --error-kind SD --title "Mean level" --out /app/output
@@ -65,9 +90,17 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 | `failed` · `missing_input:observations` | CSV 表头缺少必需列。核对 profile 的列映射。 |
 | `failed` · `no_readable_material` | 输入目录缺少可引用的正文或数据行。检查文件内容及文字层。 |
 
-XLSX 输入使用各工作表首个非空行作为表头。程序读取列名匹配的数据表，按工作表序号和实际行号定位每条引文。请在 case.json 的 materials 中列出工作簿。
+分组倍数柱状图的 XLSX 入口使用各工作表首个非空行作为表头，读取列名匹配的数据表，按工作表序号和实际行号定位引文。请在 case.json 的 materials 中列出工作簿。
 
 ### 区间图交付复核
+
+XLSX 区间图依赖 openpyxl。工作簿有多张表时用 `sheet` 或 `--sheet` 指定表名。默认首行作列名；若前几行是标题或注释，用 `header_row` 或 `--header-row` 指定从 1 开始的表头行号。输出的 `worksheet` 保留工作表名、表头行和列字母；汇总记录还提供 `source_cells` 的单元格地址。用于统计、分组和筛选的列遇到公式或错误单元格时，会报告具体位置。先在保留原表的前提下取得可信的计算结果。未选列中的公式不参与绘图。
+
+汇总表指定 `error_kind` 时核对原文误差定义。明确的 SD、SE、SEM、标准差或标准误列名与要求冲突时拒绝直接套用；含义不明的自定义列名仍需人工确认。无误差汇总使用 `summary` 和 `NONE`，不画误差线。
+
+指定 `series` 时，各系列按图示顺序分配颜色和标记。相邻同组点共用横轴组名；原顺序中不相邻的同组点保留各自位置。通过 `statistics.json` 中的 `series_key` 和各组的 `source_fields`、`rows` 追溯到工作表、列和实际源行。`export_checks.binding.groups` 列出相关 SVG 编号并校验点、端帽和图例颜色。`export_checks.series` 回读 PDF 的图例、组名、样本量文字位置和点色。多于两种系列时标记形态会重复，印刷前请看缩印预览，必要时按工单分面。
+
+汇总表有样本量列时指定 `n_column` 或 `--n-column`。样本量按正整数原值标注，逐组核对 `export_checks.sample_counts` 的列名、源行、SVG 编号和 PDF 位置。指定列有缺报时保留图稿和缺报标注，标准入口返回 `partial`。非整数不能用四舍五入补正。若原表未提供样本量列，省略此参数，图中标注未报告。
 
 从 result.json 的 export_checks.binding.groups 按组名、源行定位 SVG 点、均值标注、区间与上下端帽。编辑后可从 src 导入 interval_chart.audit_marks，用原 statistics.json 的 groups 再核对。它检查图元坐标，不独立证明原表统计口径。样本不足时缺失的误差不补零，工单返回 partial。指定 tif 或 tiff 需 Pillow，按 PNG 原尺寸与分辨率无损导出并回读像素。
 
@@ -93,4 +126,14 @@ North,A,South,A,Two-sided permutation,0.031746,Bonferroni
 组别不存在、缺失均值、同一端点、同一对重复出现、缺少检验或校正、非法 P 值均拒绝绘图。组间比较不能与 where 或 paired_change 合用。图上每条括号独占一行。按结果的 comparisons 核对比较表行、两组观测行及图元编号，按 export_checks.comparisons 复核 PDF 文字及其边界。如版面不足，请扩大画布或拆分比较。
 
 直接修改 SVG 几何属性不予通过。数值或连接发生改变时，从原数据表和坐标尺度或连接模型重新生成，并核对关联标签。
-interval_chart 支持 XLSX，依赖 openpyxl。多工作表用 sheet 或 --sheet 指定，首行作列名，公式须先转为可核验的值。无误差汇总用 summary 和 NONE，不画误差线。
+
+### 分系列配对与柱图校订
+
+对多组前后配对，在 raw 模式同时提供 `group`（时点）、`series`（分区）、`subject`（独立单位）和 `paired_change`（先后两期）。在每个分区内先将每个独立单位每期的有效重复读数取均值，再算后期减前期。不同分区的同名单位不相配。仅有一对时不补造样本误差。来源行、缺期名单及单位换算见 statistics.json 和 notes.md。
+
+修订带刻度和数字的分组柱状图时，使用原有 SVG 修订入口。若需回读数据映射，原图须有 axes、bars、legend 图层和 unit 轴标识，柱高使用同一零基线，系列以不重复的填色区分。对照 bar_readback.json 检查横轴组别、颜色、图例、数值和实际柱高。原图缺少统计检验时不能推算 P 值。复杂坐标变换和不可唯一定位的图元需手动核对。
+
+
+### 单位换算复核
+
+原表以 mW 报值而图上使用 W 时，设置 `source_unit` 为 `mW`、`unit` 为 `W`、`scale` 为 0.001。负数和两端区间都乘同一个正倍率，例如 −120 [−210, −90] mW 应为 −0.12 [−0.21, −0.09] W。检查 `statistics.json` 的 `unit_check` 和 `export_checks.binding`。常用 SI 词头区分大小写，识别的列名括号单位与原单位冲突、倍率倒置、带偏移的温度转换都会中止。复合单位仅覆盖部分比率。无法核对的换算保留 `partial`，由材料提供者核实。程序不能从没有单位的纯数值列推断原单位。

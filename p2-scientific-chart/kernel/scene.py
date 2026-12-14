@@ -321,6 +321,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     bottom_reserved = legend_h + foot_h + 2
 
     panels_area = (margin - 2, cursor_y + 2, w - margin + 2, h - margin - bottom_reserved)
+    if profile.get("id") == "p1":
+        panels_area = (*panels_area[:3], panels_area[3]-5)
     grammar = lay_cfg.get("grammar", "lanes")
     layout_fn = lay.layout_grid if grammar == "grid" else lay.layout_lanes
     if grammar in ("sequence", "three_act"):
@@ -331,6 +333,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     def place(groups):
         gap = 6.0 if len(groups) > 1 else 0.0
         left, top, right, bottom = panels_area
+        if grammar == "three_act" and not any(g.get("label") for g in groups):
+            left -= 12  # no panel letter gutter on a single abstract
         probe = (left + 12, top, right, top + 600)
         needs = []
         for group in groups:
@@ -344,6 +348,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         scales = [s for s in (1.0, 0.94, 0.88, 0.82, 0.76, 0.70) if s > floor] + [floor]
         for group, need in zip(groups, needs):
             height = avail if len(groups) == 1 else min(need, avail * need / total)
+            if profile.get("id") == "p1":
+                height = avail * need / total
             rect = (left + 12, top, right, top + height)
             for scale in scales:
                 rep = layout_fn(group["entities"], group["relations"], rect, engine, profile, cim,
@@ -385,22 +391,31 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                     sw=float(profile["stroke"]["zone"]), r=2.0,
                                     dash=[2, 2], layer="zone"))
             if band.get("label"):
+                label_x = band["x"] + 3
+                if profile.get("id") == "p1":
+                    width = engine.width(band["label"], float(typ["zone_label"]))
+                    tracks = [seg for edge in rep["edges"] for seg in lay._segments(edge)]
+                    for pos in range(0, int(band["w"]-width-6), 4):
+                        left = band["x"]+3+pos
+                        box = (left,band["y"],left+width,band["y"]+float(typ["zone_label"])+2)
+                        if not any(lay._through_box(s,box,2) for s in tracks+[n["box"] for n in rep["nodes"]]):
+                            label_x = left
+                            band["label_x"] = left
+                            break
                 items.append(_text_item("zl_%s_%s" % (p["id"], band["zone"]),
-                                        band["x"] + 3, band["y"] + float(typ["zone_label"]) + 1,
+                                        label_x, band["y"] + float(typ["zone_label"]) + 1,
                                         band["label"], float(typ["zone_label"]), fill=MUTED,
                                         layer="zone"))
-        if profile.get("id")=="p1":
-            members = {}
-            for rel in p["relations"]:
-                if rel.get("type")=="contains":
-                    members.setdefault(rel["src"],set()).add(rel["dst"])
-            for parent,ids in members.items():
-                group = [n for n in rep["nodes"] if n["cim"] in ids]
-                if group:
-                    x0,y0 = min(n["x"] for n in group),min(n["y"] for n in group)
-                    x1,y1 = max(n["x"]+n["w"] for n in group),max(n["y"]+n["h"] for n in group)
-                    items.append(_rect_item("group_"+p["id"]+"_"+parent,x0-3,y0-3,x1-x0+6,y1-y0+6,
-                                            fill=None,stroke="#477287",sw=.7,r=2,cim=parent,layer="zone"))
+        for outline in rep.get("outlines", []):
+            parent = outline["parent"]
+            x0, y0, x1, y1 = outline["box"]
+            items.append(_rect_item("group_"+p["id"]+"_"+parent,x0,y0,x1-x0,y1-y0,
+                                    fill=None,stroke="#477287",sw=.7,r=2,cim=parent,layer="zone"))
+        if profile.get("id") == "p1":
+            for edge in rep["edges"]:
+                if edge.get("type") == "flows_to" and not edge.get("label"):
+                    edge["label"] = "delivery"
+            _schematic_edge_labels(rep, engine, float(typ["note"]))
         for ed in rep["edges"]:
             items.extend(_edge_items(ed, profile, rep["nodes"]))
             provenance[ed["id"]] = ed["cim"]
@@ -432,14 +447,15 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             for i, line in enumerate(lines):
                 base = top + engine.ascent(nd["size"]) * 0.98 + i * lh
                 items.append(_text_item("%s_t%d" % (nd["id"], i),
-                                        nd["box"][0] + nd["w"] / 2, base, line, nd["size"],
+                                        nd["box"][0] + nd["w"] / 2 + nd.get("label_offset", 0), base, line, nd["size"],
                                         fill=INK, anchor="middle", family="cjk",
                                         cim=nd["cim"], layer="node_label"))
             measurement_y = top + block_h
             for i, measure in enumerate(nd.get("measurements", [])):
                 measurement_y += measure["height"]
                 items.append(_text_item(f"{nd['id']}_q{i}", nd["x"] + nd["w"] / 2 + measure.get("x_offset",0),
-                                        measurement_y - 1, measure["s"], measure["size"],
+                                        base if measure.get("beside_label") else measurement_y - 1,
+                                        measure["s"], measure["size"],
                                         fill=INK, anchor="middle", cim=measure["id"], layer="node_label"))
         panel_reports.append({"id": p["id"], "label": p.get("label"),
                               "qa": lay.geometry_qa(rep, (w, h), margin),
@@ -461,7 +477,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                           _text_item("lg_verified", margin+16, y, "Verified", size, layer="legend")])
             x = margin + 24 + engine.width("Verified", size)
             if any(r.get("confidence") == "inferred" for r in cim["relations"]):
-                inferred_label = ("Undetermined relationship" if profile["id"] == "p3" else
+                inferred_label = ("Undetermined relationship" if profile["id"] in ("p1","p3") else
                                   "Inferred from co-occurrence (unconfirmed)")
                 items.extend([_line_item("lg_dash", x, y-2, x+13, y-2, dash=[3, 2], layer="legend"),
                               _text_item("lg_inferred", x+16, y, inferred_label,
@@ -482,8 +498,20 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             foot="     ".join(s for k,s in [("flows_to","Solid arrow = material flow"),("signal","Dashed open arrow = signal")] if k in used)
         if tier_legend and not lay_cfg.get("caption"):
             foot = "Solid = verified. Dashed ? = inferred from co-occurrence without an assertion in the source."
-        if profile["id"]=="p1" and any(r["type"]=="contains" for r in cim["relations"]):
-            foot = "Outlined group = contained modules. Arrow = sequence."
+        if profile["id"] == "p1" and not lay_cfg.get("caption"):
+            types = {r["type"] for r in cim["relations"]}
+            unknown_key = "Dashed ? = undetermined"
+            if any(r.get("direction") == "hypothesis" for r in cim["relations"]):
+                unknown_key = "Dashed open arrow + ? = hypothetical direction (unverified)"
+                if any(r.get("direction") == "undetermined" for r in cim["relations"]):
+                    unknown_key += "     Dashed line + ? = direction unknown"
+            keys = [("contains","Outlined group = contained modules"), ("precedes","Arrow = sequence"),
+                    ("flows_to","Delivery = transfer"),
+                    ("activates","Arrow = activation"), ("inhibits","T-bar = inhibition"),
+                    ("degrades","T-bar = degradation"), ("binds","Dot = binding"),
+                    ("modifies","Open arrow = modification"), ("translocates","Dashed arrow = transport"),
+                    ("unknown",unknown_key)]
+            foot = "     ".join(label for kind, label in keys if kind in types) or "Solid = verified."
         note_size = float(typ["note"])
         if profile["id"] == "p3":
             note_size *= min(1,(w-2*margin)/max(1, engine.width(foot,note_size)))
@@ -508,6 +536,9 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     }
     if split_rule:
         scene["meta"]["split_rule"] = split_rule
+    if profile.get("id") == "p1":
+        scene["meta"]["required_readings"] = {
+            n["id"]: n["display_text"] for n in cim.get("numerics", []) if n.get("display_text")}
     if lay_cfg.get("fit_canvas"):
         scene = crop_scene(scene, pad=float(lay_cfg.get("crop_pad", 6)))
     return scene
@@ -597,6 +628,39 @@ def _footnote(cim: dict, profile: dict, materials: dict) -> str:
 
 
 # ------------------------------------------------------------------- edges
+def _schematic_edge_labels(rep, engine, size):
+    """Prefer the longest clear horizontal segment, then try beside vertical segments."""
+    occupied = [node["box"] for node in rep["nodes"]]
+    for band in rep["bands"]:
+        if band.get("label"):
+            x = band.get("label_x",band["x"]+3)
+            occupied.append((x, band["y"], x+engine.width(band["label"],size), band["y"]+size+3))
+    tracks = [seg for edge in rep["edges"] for seg in lay._segments(edge)]
+    left, top, right, bottom = rep["area"]
+    for edge in rep["edges"]:
+        if not edge.get("label"):
+            continue
+        half = engine.width(edge["label"], size)/2
+        segments = sorted(lay._segments(edge), key=lambda s: (s[1]!=s[3], -abs(s[0]-s[2])-abs(s[1]-s[3])))
+        for x,y,u,v in segments:
+            for side in (-1,1):
+                for fraction in (.5,.33,.67,.25,.75):
+                    cx = x+(u-x)*fraction + (side*(half+3) if x==u else 0)
+                    cy = y+(v-y)*fraction + (side*(size/2+3) if y==v else 0)
+                    box = (cx-half-1,cy-size/2-1,cx+half+1,cy+size/2+1)
+                    if (box[0] < left or box[1] < top or box[2] > right or box[3] > bottom
+                            or any(lay._through_box(s,box,1) for s in tracks)
+                            or any(lay._through_box(b,box,1) for b in occupied)):
+                        continue
+                    edge["label_baseline"] = [cx,cy+size*.35]
+                    occupied.append(box)
+                    break
+                if "label_baseline" in edge:
+                    break
+            if "label_baseline" in edge:
+                break
+
+
 def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
     sw = float(profile["stroke"]["flow"])
     pts = ed["pts"]
@@ -608,7 +672,9 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
     dx, dy = tip[0] - prev[0], tip[1] - prev[1]
     length = (dx * dx + dy * dy) ** 0.5 or 1.0
     ux, uy = dx / length, dy / length
-    bar_gap = profile["layout"].get("bar_gap", 0) if head == "bar" else 0
+    bar_gap = profile["layout"].get("bar_gap", 2.5 if profile.get("id")=="p1" else 0) if head == "bar" else 0
+    if head == "dot" and profile.get("id") == "p1":
+        bar_gap = 2
     if bar_gap:
         tip = [tip[0] - ux * bar_gap, tip[1] - uy * bar_gap]
     size = 4.6
@@ -669,6 +735,9 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
         if head == "open" and ed["label"] == "?":
             inset = min(9, length / 2)
             x, y = tip[0] - ux * inset + abs(uy) * 4, tip[1] - uy * inset
+        if "label_baseline" in ed:
+            x, baseline = ed["label_baseline"]
+            y = baseline + offset
         out.append(_text_item(ed["id"] + "_lbl", x, y - offset,
                               ed["label"], float(profile["type"]["note"]), fill="#B45309",
                               anchor="middle", cim=ed["cim"] if offset else None, layer="edge_label"))

@@ -15,6 +15,10 @@ from pathlib import Path
 from lxml import etree
 from revision_exports import export
 
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
+SCHEMATIC = ((PACKAGE_DIR / "profiles" / "p1_schematic.json").is_file()
+             or (PACKAGE_DIR.parent.name == "package_src" and PACKAGE_DIR.name == "p1"))
+
 # Standalone package or source-tree development copy.
 for parent in Path(__file__).resolve().parents:
     if (parent / "kernel" / "contract.py").is_file():
@@ -179,7 +183,7 @@ def publish(stage, out):
 
 
 def add_contract(result, case):
-    from kernel.contract import plan as route_fields
+    from kernel.contract import plan as route_fields, delivery_value, DELIVERIES
     rows = route_fields(case.get("output_contract", []))
     mapped = {"figure": "artifacts", "export": "export_checks", "sources": "sources",
               "uncertainty": "uncertainty", "citations": "sources", "entities": "change_log"}
@@ -187,7 +191,17 @@ def add_contract(result, case):
     for row in rows:
         field = row["field"]
         key = mapped.get(row["handler"], field if field in result else None)
-        if key:
+        if field in result and row["handler"]=="core":
+            answered += 1
+        elif row["handler"] in DELIVERIES:
+            value=delivery_value(row["handler"],result["artifacts"],result["export_checks"],
+                                 result["sources"],result["change_log"],field)
+            result[field]=value
+            if value and (field!="导出件" or (value["files"] and value["checks"])):
+                answered+=1
+            else:
+                result["uncertainty"].append({"reason":"contract_unresolved","field":field})
+        elif key:
             result[field] = result[key]
             answered += 1
         else:
@@ -299,6 +313,16 @@ def layer_geometry(tree, target, locked):
     if label is None:
         raise ValueError("no_rendered_text")
     (x,y,end,bottom),width,em,sx,tx = label
+    # A leading page-sized background is behind every panel. Only exclude
+    # that rect when another containing panel exists in this P1 drawing.
+    root = tree.getroot()
+    if SCHEMATIC and len(panels)>1 and root.get("viewBox"):
+        vx, vy, vw, vh = numbers(root.get("viewBox"))
+        bg, a, b, c, d, _ = panels[0]
+        if (bg.getparent() == root and root.index(bg) == 0
+                and (a,b,c,d) == (vx,vy,vx+vw,vy+vh)
+                and any(r[1]<=x<=r[3] and r[2]<=y and bottom<=r[4] for r in panels[1:])):
+            panels = panels[1:]
     candidates = [r for r in panels if r[1]<=x<=r[3] and r[2]<=y and bottom<=r[4]]
     if len(candidates)!=1:
         raise ValueError("no_unique_panel")
@@ -382,6 +406,38 @@ def fit_label(tree, node):
     return None
 
 
+def _abstract_export(svg, constraints, dpi):
+    """Preserve the original SVG/PDF page, rasterize a separate P5 pixel target."""
+    import pymupdf
+    from PIL import Image
+
+    target = constraints["canvas_px"]
+    if (not isinstance(target, (list, tuple)) or len(target) != 2 or
+            any(type(n) is not int or n <= 0 for n in target) or target[0]*target[1] > 80_000_000):
+        raise ValueError("canvas_px requires two positive integers within 80 megapixels")
+    if not 72 <= dpi <= 1200:
+        raise ValueError("dpi must be in [72, 1200]")
+    width, height = target
+    # Run the common vector and font checks at preview resolution. Rendering at
+    # print DPI first can exceed the raster budget even for a small requested PNG.
+    checks = export(svg, 72)
+    checks["requested_pixels"] = list(target)
+    with pymupdf.open(svg.with_suffix(".pdf")) as doc:
+        page = doc[0]
+        scale = min(width / page.rect.width, height / page.rect.height)
+        if max(width - page.rect.width * scale, height - page.rect.height * scale) > 0.5:
+            checks["aspect_ratio_conflict"] = True
+            return checks
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        if image.size != (width, height):
+            image = image.resize((width, height), Image.Resampling.LANCZOS)
+        image.save(svg.with_suffix(".png"), dpi=(dpi, dpi))
+        image.save(svg.with_suffix(".tiff"), dpi=(dpi, dpi), compression="tiff_lzw")
+        checks.update(pixels=list(image.size), dpi=dpi, pixels_per_source_inch=round(scale * 72, 3))
+    return checks
+
+
 def revise(args, case):
     if args.source.resolve().parent == args.out.resolve() or args.plan.resolve().parent == args.out.resolve():
         raise ValueError("Keep the revision output separate from original input files")
@@ -449,7 +505,13 @@ def revise(args, case):
         (stage / "figure.svg").write_bytes(amended)
         exports = []
         try:
-            checks = export(stage / "figure.svg", args.dpi)
+            constraints = case.get("constraints") or {}
+            if ("canvas_px" in constraints and
+                    (PACKAGE_DIR / "profiles" / "p5_graphical_abstract.json").is_file()):
+                dpi = args.dpi if "min_dpi" in constraints or "dpi" in constraints else 300
+                checks = _abstract_export(stage / "figure.svg", constraints, dpi)
+            else:
+                checks = export(stage / "figure.svg", args.dpi)
             if "pdf_text_chars" in checks:
                 import pymupdf
                 with pymupdf.open(stage / "figure.pdf") as pdf:
@@ -482,6 +544,11 @@ def revise(args, case):
                           reason="PDF 中未能读回完整新标签，请检查画布裁切、字体或文字轮廓化。")
             result["uncertainty"].append({"reason": "label_readback_failed",
                                           "labels": checks["missing_replacements"]})
+        if checks.get("aspect_ratio_conflict"):
+            result.update(status="partial", reason_code="constraint_conflict",
+                          reason="目标像素宽高比与原稿不符。保留原比例预览，请核对 canvas_px。")
+            result["uncertainty"].append({"reason": "aspect_ratio_conflict",
+                                          "requested": checks["requested_pixels"], "preview": checks["pixels"]})
         if any(row["verification"]=="reversed_line_requires_review" for row in mapped):
             result.update(status="partial",reason_code="constraint_conflict",
                           reason="仅验证了线段端点互换，需人工核对方向与设备对应关系。")

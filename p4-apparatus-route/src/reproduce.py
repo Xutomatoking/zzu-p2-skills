@@ -38,7 +38,7 @@ def main() -> int:
             if profile.get("id")=="p2":
                 from chart_revision import run_case
             else:
-                from edit_svg import run_case
+                from revise_route import run_case
             result = run_case(case, args.input, args.out, args.stage)
             print(json_brief(result))
             return 0
@@ -51,7 +51,8 @@ def main() -> int:
         result = deck.run(profile, args.input, args.out, args.work,
                           stage=args.stage, cim_path=args.cim, quiet=True)
     else:
-        result = runner.guard(runner.run_figure, profile, args.input, args.out, args.work,
+        from footprint import run_figure
+        result = runner.guard(run_figure, profile, args.input, args.out, args.work,
                               args.stage, args.cim, True)
     print(json_brief(result))
     return 0
