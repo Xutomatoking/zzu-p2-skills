@@ -51,7 +51,9 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 ## 逐页来源与换行
 
-套版时原稿标题与正文合并为一条完整原页引文，讲稿按本页数据或研究边界给出提问。检查 `slide_evidence.json` 中每页的 `objects`。按原稿形状核对 `original`，按逐字引文核对 `source_span` 与独立材料 `paper`。在 `quantities` 中，`start/end` 指成稿段落中的范围，`char_start/char_end` 指来源块中的范围，从 0 起算、右端不含。图像的 `same_bytes` 只比较内嵌媒体，不验证图中实验值。多个相同文本框可能只有候选原始 ID。
+套版时原稿标题与正文合并为一条完整原页引文。原标题与同页标题框完全一致、整页引文回查通过时，保留原题及标点。一个正文框中的多段文字分别核对，`material_matches` 中的 `frame` 是正文框顺序，`paragraph` 是框内段号，均从 1 起算。没有正文时核对标题。追加讲稿只从正文选取同单位的两项读数，跳过常见图表号、页码。仍需核对读数是否具有可比性。
+
+检查 `slide_evidence.json` 中每页的 `objects`。按原稿形状核对 `original`，按逐字引文核对 `source_span` 与独立材料 `paper`。在 `quantities` 中，`start/end` 指成稿段落中的范围，`char_start/char_end` 指来源块中的范围，从 0 起算、右端不含。图像的 `same_bytes` 只比较内嵌媒体，不验证图中实验值。多个相同文本框可能只有候选原始 ID。
 
 中文正文刚好差一个标点时，利用版式或母版字号估算行宽，在原占位符内调整右内边距；尾部短数字和单位可能作为第二行整体展示。查看每页 `adjustments` 与原生 PDF 报告中的 `orphan_punctuation`。这一规则不覆盖全部语言和字体。
 
@@ -66,6 +68,8 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 ### 成稿核查
 
-查看 template_report 中逐页的 requested_layout_used、required_placeholders_inherited 和 release_issues。缺少指定版式或必需槽位时保留回退稿并标为部分完成。原生 PDF 检查重叠、页外文字和孤行标点。font_check 列出主题拉丁字体、Windows 字体注册表匹配和 PDF 页面实际字体。两处都未发现请求字体时报告可能的替代。页面级匹配不能证明每个字形使用了所请求的字体，请逐页复核中英混排、上下标和特殊符号。
+查看 `template_report` 中逐页的 `requested_layout_used`、`required_placeholders_inherited` 和 `release_issues`。缺少指定版式或必需槽位时保留回退稿并标为部分完成。原生 PDF 检查重叠、页外文字和孤行标点。`font_check` 列出主题拉丁字体、Windows 字体注册表匹配和 PDF 页面实际字体。两处都未发现请求字体时报告可能的替代。
+
+包含汉字且没有假名或韩文音节的段落默认使用简体中文语言标记，字体继续由模板控制。可在 `filled[].hans` 查看主题或版式中的东亚字体。原生导出后按占位符和段号核对 PDF 中的汉字，`font_check` 列出请求字体与实际字体。若出现 `font_substitution` 或 `font_unconfirmed`，请按页查看字体替换或未能定位的段落。PDF 字体别名、文字转曲、跨框换行可能影响判断。繁体中文、日文、韩文及其他混排请另行确认语言、标点和特殊符号。
 
 导出后核对相同段落实际出现次数。两处重复标题只读回一次时，检查是否有文字框被裁切或隐藏。

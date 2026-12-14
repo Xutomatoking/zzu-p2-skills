@@ -85,9 +85,161 @@ def _discussion(claim, role):
     return ""
 
 
+_PAPER_PRIMARY = re.compile(
+    r"\b(?:primary|main) (?:results?|outcomes?|end ?points?|estimates?)\b|主要(?:结果|结局|指标|终点)", re.I)
+_PAPER_REFERENCE = re.compile(r"(?:\bfig(?:ure)?\.?|\btable|[图表])\s*\d+[a-z]?", re.I)
+
+
+def _paper_body_result(text, section):
+    """A result needs an observation or an explicit source visual, not a plan."""
+    if section not in ("body", "result", "results", "结果", "discussion", "讨论", "conclusion", "conclusions", "结论"):
+        return False
+    if not _PAPER_PRIMARY.search(text) or _SIDE_RESULT.search(text):
+        return False
+    if (_RESEARCH_QUESTION.search(text) or _priority(text) == 3 or _cited_report(text)
+            or re.search(r"\b(?:defined as|planned|would|will|power calculation|earlier|previous|prior|protocol|targeted|"
+                         r"sensitivity analys\w*|as a sensitivity check|post[- ]hoc|consistent with the primary|"
+                         r"(?:primary|main) results? (?:was|were|remained) unchanged)\b"
+                         r"|定义为|计划|拟采用|预期|样本量|敏感性分析|事后分析|与主要结果一致", text, re.I)):
+        return False
+    return bool(_PAPER_REFERENCE.search(text) or
+                re.search(r"\b(?:did not differ|no (?:significant )?difference|not significant|no effect)\b"
+                          r"|未见显著|差异不显著|无显著|未观察到", text, re.I) or
+                (re.search(r"\d", text) and _talk_role(text) == "result"))
+
+
+def _paper_story(materials, sents, target, constraints):
+    """Reserve evidential slots for one full paper. Keep original PDF spans intact."""
+    if not 4 <= target <= 14 or constraints.get("figure_map"):
+        return
+    # Both standalone headings and IEEE-style inline abstracts occur in PDFs.
+    markers=re.compile(r"^(?:abstract|摘要)(?:\s*[:：—–-]\s*|\s*$)",re.I)
+    papers=[(src,i) for src in materials["sources"] for i,b in enumerate(src["blocks"])
+            if b.get("page",1) in (1,2,None) and markers.match(b["text"].strip())]
+    if len(papers)!=1:
+        return
+    src,idx=papers[0]
+    blocks=src["blocks"]
+    if re.fullmatch(r"abstract|摘要",blocks[idx]["text"].strip(),re.I):
+        idx+=1
+    if idx>=len(blocks) or len(sents)<target:
+        return
+    key=blocks[idx]["locator"]
+    headings={}
+    part="body"
+    for block in blocks:
+        label=" ".join(block["text"].split())
+        match=re.match(r"^(?:\d+(?:\.\d+)*\.?\s+)?(limitations?(?: and conclusion)?|conclusions?|discussion|methods?|results?|局限性|结论|讨论|方法|结果)(?: and discussion|与讨论)?(?:[.:：。]|$)",label,re.I)
+        if match:
+            part=match[1].lower()
+        headings[block["locator"]]=part
+    abstract=[i for i,r in enumerate(sents) if r["locator"]==key]
+    if len(abstract)<2:
+        return
+    body=[i for i,r in enumerate(sents) if r["locator"] in headings and i>abstract[-1]
+          and _priority(r["text"])!=3 and not _cited_report(r["text"]) and not re.match(r"^[a-z]",r["text"])]
+    body_results = [i for i in body if _paper_body_result(
+        " ".join(sents[i]["text"].split()), headings[sents[i]["locator"]])]
+    if not body_results and (len(abstract)<4 or len(sents)<target*3):
+        return
+    def hits(pattern,indices):
+        return [i for i in indices if re.search(pattern," ".join(sents[i]["text"].split()),re.I)]
+    numeric=hits(r"\bp\s*[=<>≤≥]\s*0?\.\d+|\d+(?:\.\d+)?\s*[%％]|\d+\.\d+\s+[a-zA-Z]{2,}|(?:accuracy|score|mean|平均|得分|准确率).{0,35}\d+\.\d+",abstract)
+    # PDF line breaks may split "primary outcome". Normalize for selection only.
+    labels = {i: " ".join(sents[i]["text"].split()) for i in abstract + body_results}
+    primary = {i for i, text in labels.items() if _PAPER_PRIMARY.search(text)}
+    results = list(body_results)
+    for i in abstract:
+        text = labels[i]
+        if _priority(text) == 3 or _cited_report(text) or _RESEARCH_QUESTION.search(text) or re.search(
+                r"^.{0,20}(?:training examples|were enrolled)|\b(?:earlier|prior|previous) (?:review|meta-analysis|study|trial)\b",
+                text, re.I):
+            continue
+        if i in primary and _talk_role(text) == "method":
+            continue
+        if i in numeric or (i in primary and _talk_role(text) == "result"):
+            results.append(i)
+    if not results:
+        return
+    # Keep a secondary finding from displacing the primary estimate. Within a
+    # tier still report failed replication before follow-up power calculations.
+    nulls=hits(r"\b(?:did not replicate|not replicated|no significant|not significant|failed to replicate)\b|未能复现|无显著",results)
+    def result_rank(i):
+        text = labels[i]
+        # A precise estimate beats a bare pointer. Keep the plot/table when
+        # that's the only place the main outcome was actually reported.
+        estimate = re.search(r"\bCI\b|置信区间|[%％]|\d+\.\d+|\bp\s*[=<>]", text, re.I)
+        replication=re.search(r"\b(?:did not replicate|failed to replicate|not replicated)\b|未能复现",text,re.I)
+        return (bool(_SIDE_RESULT.search(text)), not replication, i not in primary, i not in nulls,
+                i in primary and not estimate, i in primary and not _PAPER_REFERENCE.search(text))
+    results.sort(key=result_rank)
+    questions=hits(r"[?？]$|\bwe (?:ask|investigate|examine|study)\b|研究问题|是否",abstract)
+    methods=hits(r"\bwe (?:propose|design|compare|test|introduce|use|develop|present|apply|train|evaluate|extract|measure)|is trained|本研究采用|我们提出",abstract+body)
+    if body_results:
+        methods=[i for i in methods if i not in body_results]
+        methods += [i for i in body if headings[sents[i]["locator"]] in ("method","methods","方法")
+                    and i not in methods and _talk_role(sents[i]["text"])=="method"]
+    limits=hits(r"\b(?:analysis is limited|study is only|does not mean|we do not claim|is limited to|only applies|we did not|we leave|only tested)\b|不能推断|仅限于",body)
+    limits=hits(r"\b(?:could not rule out|cannot rule out|limited to|cannot exclude|not generalizable)\b|无法排除|仅限于",abstract)+limits
+    limits.extend(i for i in body if headings[sents[i]["locator"]].startswith(("limitation","局限"))
+                  and len(sents[i]["text"])>48)
+    limits+=hits(r"\blimitation\b|\bcannot (?:infer|establish|exclude|generalize)|\bdoes not (?:establish|imply|show)|\bwe (?:plan|intend) to|仅限于|无法推断|不能推广",body)
+    conclusions=hits(r"\b(?:these findings|our results|we found|we show|in this work|in conclusion)\b|本研究表明|结果提示",abstract+body)
+    captions=hits(r"^(?:Figure|Fig\.|图)\s*\d+[a-z]?[:：. ]",body)
+    story=[]
+    def choose(ids,role):
+        if len(story)>=target:
+            return
+        for n in ids:
+            row=sents[n]
+            if not any(r["text"]==row["text"] for r in story):
+                story.append(dict(row,story_role=role))
+                return
+    choose(questions or abstract,"context")
+    context=[n-1 for n in nulls if n == results[0] and n-1 in abstract and re.match(r"^(?:It|This)\b",sents[n]["text"],re.I)]
+    choose(context or methods,"method")
+    choose(results,"result")
+    choose(limits,"limit")
+    choose(results,"result")
+    choose(captions,"diagram")
+    choose(conclusions,"result")
+    choose(methods,"method")
+    for n in results:
+        choose([n],"result")
+    for n in abstract+body:
+        if len(story)>=target:
+            break
+        if not _cited_report(sents[n]["text"]) and _talk_role(sents[n]["text"]) in ("result","method") and not re.match(
+                r"^(?:Table|表)\s*\d",sents[n]["text"],re.I):
+            choose([n],_talk_role(sents[n]["text"]))
+    if len(story)==target:
+        story.sort(key=lambda row:("context","method","diagram","result","limit").index(row["story_role"]))
+        if any(sents[i]["text"]==r["text"] for i in body_results for r in story):
+            on_screen={r["text"] for r in story}
+            for row in story:
+                row["paper_report"] = True
+                if row["story_role"]=="method":
+                    # Let the speaker give a concrete design detail from the same paper.
+                    detail=next((sents[i] for i in body if
+                        headings[sents[i]["locator"]] in ("method","methods","方法")
+                        and sents[i]["text"] not in on_screen and len(sents[i]["text"])<=150
+                        and not _PAPER_REFERENCE.search(sents[i]["text"])
+                        and _compatible_detail(row["text"],sents[i]["text"])
+                        and re.search(r"\b(?:measured|matched|assigned|paired|recorded|sampled|randomi[sz]ed)\b|测量|配对|随机|采样|记录",sents[i]["text"],re.I)),None)
+                    if detail:
+                        row["speaker_detail"]=detail
+                        on_screen.add(detail["text"])
+        return [[r] for r in story]
+
+
 def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
     """Group source sentences by paragraph, then apply the slide budget."""
     use_evidence = profile["deck"].get("evidence", True)
+    paper = use_evidence and profile.get("id") == "p6"
+    boundary = r"(?<=[.!?])(?<!\bFig\.)(?<!\bTab\.)"
+    if paper:
+        boundary += r"(?<!\bet\sal\.)"
+    boundary += r"\s+|(?<=[。！？])"
     sents = []
     excluded = []
     for src in materials.get("sources", []):
@@ -106,17 +258,27 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
                     use_evidence and blk.get("kind") == "heading"):
                 continue
             body = blk["text"]
-            if use_evidence and blk["kind"] == "caption":
+            prose = paper and src.get("ext") in (".txt",".md",".markdown",".docx")
+            if prose and re.search(r"自建(?:同构)?(?:示例|案例)|仅供测试|sample (?:document|fixture)",body,re.I) and re.search(
+                    r"官方案例|正式答案|测试说明|not (?:an? )?official",body,re.I):
+                excluded.append(blk["locator"])
+                continue
+            if use_evidence and (blk["kind"] == "caption" or prose):
                 # Keep the figure/table identifier with its caption title, verbatim.
                 title = re.match(r"(?:fig(?:ure)?\.?|table)\s+\d+[a-z]?\.\s+[^.!?]+[.!?]", body, re.I)
                 if title:
                     sents.append({"text": title[0], "locator": blk["locator"]})
                     body = body[title.end():]
-            for s in re.split(r"(?<=[.!?])(?<!\bFig\.)(?<!\bTab\.)\s+|(?<=[。！？])", body, flags=re.I):
+            for s in re.split(boundary, body, flags=re.I):
                 s = s.strip()
                 min_length = 8 if re.search(r"[\u3400-\u9fff]", s) else 22
-                if min_length <= len(s) <= 240:
-                    sents.append({"text": s, "locator": blk["locator"]})
+                if min_length <= len(s) <= (310 if profile.get("id")=="p6" and blk.get("page")==1 else 240):
+                    sentence={"text": s, "locator": blk["locator"]}
+                    # A result with its own uncertainty belongs to a separate
+                    # claim even when a text export merged the whole paragraph.
+                    if prose and re.search(r"\bp\s*[=<>≤≥]\s*0?\.\d+|\d+(?:\.\d+)?%\s*(?:CI|置信区间)",s,re.I) and not _cited_report(s):
+                        sentence["standalone_result"]=True
+                    sents.append(sentence)
     target = int(constraints.get("slide_count") or 10)
     if use_evidence:
         # Reserve space for reported observations, then restore the paper's order.
@@ -132,6 +294,7 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
         group = [sents[i]]
         j = i + 1
         while (j < len(sents) and sents[j]["locator"] == sents[i]["locator"]
+               and not sents[j].get("standalone_result") and not sents[i].get("standalone_result")
                and len(group) < 3):
             group.append(sents[j])
             j += 1
@@ -168,10 +331,11 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
             # Prefer an explicit sampling restriction over a general mention of uncertainty.
             scope = _talk_role(text)=="limit" and re.search(
                 r"\bonly\b|single[- ]site|limited to|not randomi[sz]ed|仅限|仅来自|不宜推广|未随机",text,re.I)
-            return (_priority(text)==3, not requested, _priority(text),not scope,
+            return (_priority(text)==3 or (paper and _cited_report(text)), not requested, _priority(text),not scope,
                     not any(cited.search(s["text"]) for s in group))
         ranked = sorted(range(len(pages)),key=lambda i:rank_group(pages[i]))
-        roles = {i: _talk_role(page[0]["text"]) for i, page in enumerate(pages)}
+        roles = {i: "context" if paper and _cited_report(page[0]["text"]) else _talk_role(page[0]["text"])
+                 for i, page in enumerate(pages)}
         order = ("result","decision","limit","method","context") if decision_maker else ("result","method","limit","context")
         selected = []
         if specialist or decision_maker or any(roles[i] == "result" for i in ranked):
@@ -189,6 +353,22 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
         pages = [pages[i] for i in kept]
     else:
         pages = pages[:target]
+    if use_evidence and profile.get("id")=="p6" and not decision_maker:
+        story=_paper_story(materials,sents,target,constraints)
+        if story:
+            pages=story
+    scope_targets = None
+    if paper and (constraints.get("_display_refs") or (
+            not constraints.get("figure_map") and any(re.search(
+                r"\bCI\b|confidence\s+interval|置信区间",r["text"],re.I) for r in sents))):
+        if os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "src", "paper_sources.py")):
+            from src.paper_sources import reserve_references, refine_sections
+        else:
+            from package_src.p6.src.paper_sources import reserve_references, refine_sections
+        reserve_references(pages, sents, constraints.get("_display_refs",[]), target, _priority, _talk_role, _cited_report)
+        if not decision_maker:
+            scope_targets=refine_sections(pages, sents, materials, _cited_report,
+                                          interval_only=not constraints.get("_display_refs"))
     per = round(float(constraints.get("duration_min") or 12) / max(1, target), 2)
     slides = []
     visible = {item["text"] for group in pages for item in group}
@@ -208,6 +388,8 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
         if use_evidence:
             support = [t for t in support if _compatible_detail(claim, t)]
             same_block = [t for t in sents if t["locator"] == locator and t != s
+                          and not (paper and scope_targets and any(t["text"]==entry["quote"]
+                                   for entry in scope_targets.get("unresolved_interval",[])))
                           and _compatible_detail(claim, t["text"])
                           and _topic_overlap(claim, t["text"])
                           and (t["text"] not in visible or t["text"] in support)
@@ -222,7 +404,8 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
                 t["text"] in support,
                 {"limit": 0, "method": 1, "result": 2}.get(_talk_role(t["text"]), 3)),
                 default=None)
-            role = _talk_role(claim)
+            role = s.get("story_role") or _talk_role(claim)
+            if role=="diagram":role="method"
             instruction = {"limit": "说明材料给出的适用范围，并指出尚未检验的条件。",
                            "method": "介绍观测或校准方式，再解释它如何限定本页比较。",
                            "result": "请听众核对原文的观测、数值及比较对象。",
@@ -231,7 +414,7 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
             question = ("在现有证据下可以作出哪项决定，哪些范围还需验证？" if decision_maker else
                         "如果重复这项观测，哪些方法或条件需要与原文一致？" if specialist else
                         "哪个观测支持本页结论，哪些条件限定它？")
-            if role == "context" and re.search(r"是否|whether", claim, re.I):
+            if role == "context" and (re.search(r"是否|whether", claim, re.I) or (paper and "能否" in claim)):
                 instruction = "先界定要检验的问题，暂不预设效果。"
                 question = "哪一个结局指标能够直接回答这个问题？"
             if role == "method" and re.search(r"分配|分组|assign|randomi[sz]", claim, re.I):
@@ -242,26 +425,60 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
             if role == "result" and re.search(r"置信区间|\bCI\b", claim, re.I):
                 instruction = "先读出估计值和单位，再说明区间两端允许的效应。"
                 question = "区间能排除对实际应用有影响的差异吗？"
-            if role=="result" and re.search(r"no (?:statistically )?significant difference|无显著差异|差异不显著",claim,re.I):
+            if role=="result" and (re.search(r"no (?:statistically )?significant difference|无显著差异|差异不显著",claim,re.I)
+                                   or (paper and "差异无统计学意义" in claim)):
                 instruction="同时读出比较值与原文的不显著结论，不能由此宣称两组等效。"
                 question="现有数据能排除多大的差异，是否事先定义了等效界值？"
+            if paper and s.get("paper_report"):
+                if role=="method" and re.search(r"match|pair|配对|匹配",claim,re.I):
+                    instruction="指出每一对观测是如何形成的，说明配对要控制的变异来源。"
+                    question="配对后还有哪些差异会影响比较？"
+                if role=="method" and re.search(r"not randomly assigned|not randomi[sz]ed|未随机|非随机",claim,re.I):
+                    instruction="交代组间匹配的依据，说明非随机分配仍可能留下混杂。"
+                    question="哪些未观测因素还可能影响组间差异？"
+                if role=="result" and _PAPER_REFERENCE.search(claim) and not re.search(
+                        r"\bCI\b|置信区间|significant|显著|无统计学意义", claim, re.I):
+                    instruction="先说明结局怎样测量，再请听众在原始图表里找到对应读数。"
+                    if re.search(r"\bsecondary\b|次要",claim,re.I):
+                        instruction="明确这是次要结局。对照原表中的组名和单位，单独说明它与主要结局的方向。"
+                    question="比较对象和计量单位是否一致，能否判断估计的不确定性？"
+                if role=="limit":
+                    instruction="回到开场问题，把回答限定在已观察的人群、时间和场景中。"
+                    question="若要推广结论，下一次研究应优先改变哪个条件？"
             if i + 1 < len(pages):
-                next_role = _talk_role(pages[i+1][0]["text"])
+                next_role = pages[i+1][0].get("story_role") or _talk_role(pages[i+1][0]["text"])
+                if next_role=="diagram":next_role="method"
                 instruction += {"method": "下面说明如何进行比较。",
                                 "result": "接着看观察结果。",
                                 "limit": "下一页说明结论适用于哪些条件。",
                                 "decision": "接下来讨论可以采取的行动。",
                                 "context": "下面补充研究背景。"}[next_role]
+            if s.get("story_role")=="diagram":
+                instruction="核对图号，区分图中编码与作者的解释。"
+                question="图注说明的是研究设计还是实际观测？"
+            if s.get("story_role")=="limit" and re.search(r"we (?:plan|intend) to",claim,re.I):
+                instruction="把计划中的扩展与本次已经验证的结果分开。"
+                question="有哪些后续任务尚未验证？"
             note = instruction + " 准备回答：" + question
-            rec = {"quote": focus["text"], "locator": locator} if focus else {}
+            if paper and s.get("speaker_detail"):
+                focus=s["speaker_detail"]
+            rec = {"quote": focus["text"], "locator": focus["locator"]} if focus else {}
             checked = ev_mod.verify(rec, materials) if focus else {"ok": False}
             if checked["ok"]:
                 noted.add(focus["text"])
                 note_evidence = dict(rec, checked=True, char_start=checked["char_start"],
                                      char_end=checked["char_end"])
                 support = [b for b in support if b != focus["text"]]
-                note += f"\n同段补充（{_citation(note_evidence)}）：{focus['text']}"
+                label=s.get("detail_label","方法补充") if paper and s.get("speaker_detail") else "同段补充"
+                if label=="先导研究归属":
+                    note += f"\n先导研究（{_citation(note_evidence)}）只用于交代研究背景，不能将其结果当作本次试验的观察值。"
+                else:
+                    note += f"\n{label}（{_citation(note_evidence)}）：{focus['text']}"
+                if label=="次要结局限定":
+                    note += "\n表中次要结局单独解读，不能替代主要终点。"
         slides.append({"no": i + 1, "kind": "claim", "claim": claim,
+                       **({"story_role":s["story_role"]} if "story_role" in s else {}),
+                       **({"paper_report":True} if paper and s.get("paper_report") else {}),
                        **({"note_evidence": note_evidence} if note_evidence else {}),
                        "bullets": support,
                        "evidence": {"quote": s["text"], "locator": locator},
@@ -272,7 +489,8 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
         weights = [2 if _talk_role(s["claim"]) == main_role else 1 for s in slides]
         _allocate_minutes(slides, round(float(constraints.get("duration_min") or 12)*100), weights)
     return {"title": "Automatic deck", "slides": slides,
-            "meta": {"producer": "rules", "minutes": constraints.get("duration_min"), "excluded_reference_blocks":excluded}}
+            "meta": {"producer": "rules", "minutes": constraints.get("duration_min"), "excluded_reference_blocks":excluded,
+                     **({"scope_targets":scope_targets} if scope_targets else {})}}
 
 
 # ------------------------------------------------------------------ layout
@@ -463,7 +681,7 @@ class _Page:
                 "reference": 16}
 
     def text(self, name, text, box, size, bold=False, color=INK, panel=None, inset=0,
-             whole=False, min_size=0):
+             whole=False, min_size=0, cjk_spacing=False):
         if not text:
             return
         cap = next((v for k, v in self.ROLE_CAP.items() if name.startswith(k)), 16)
@@ -484,6 +702,8 @@ class _Page:
             asc = math.ceil(face.ascender * pt / STEP) * STEP
             desc = math.ceil(-face.descender * pt / STEP) * STEP
             leading = max(1, round(1.04 * pt / STEP)) * STEP
+            if cjk_spacing:
+                leading = math.ceil(1.22 * pt / STEP) * STEP
             height = asc + desc + max(0, len(lines) - 1) * leading
             if lines and height <= h - 2 * inset and all(
                     self.metrics.width(line, pt, weight) <= available - 1 for line in lines):
@@ -670,7 +890,190 @@ def _ink_area(page):
     return area / ((page.w - 2 * MARGIN) * (page.bottom - page.top))
 
 
-def _slide_items(slide, idx, profile, metrics, canvas, figure, history):
+def _paper_heading(page, text, width, size):
+    """Wrap before the estimate or its qualifier, never at the number/unit boundary."""
+    measure = lambda s: page.metrics.width(s, size, "bold")
+    if measure(text) < width-2:
+        return text
+    if re.search(r"[一-鿿]",text):
+        pairs=[(text[:m.end()],text[m.end():]) for m in re.finditer(r"[，；。]",text)]
+        choices=[(abs(measure(a)-measure(b)),a+"\n"+b) for a,b in pairs
+                 if b and max(measure(a),measure(b))<width-2]
+        return min(choices)[1] if choices else text
+    if not text.isascii():
+        return text
+    choices=[]
+    for m in re.finditer(r" ",text):
+        a,b=text[:m.start()],text[m.end():]
+        if re.search(r"(?:\d[%]?|\bFig\.|\bFigure|\bTable)$",a,re.I) or a.count("(")!=a.count(")"):
+            continue
+        left,right=measure(a),measure(b)
+        if max(left,right)<width-2:
+            penalty = 0 if re.match(r"[-+(\d]|(?:in|by|of|for|was|were)\b",b,re.I) else 32
+            choices.append((abs(left-right)+penalty,a+"\n"+b))
+    return min(choices)[1] if choices else text
+
+
+def _paper_page(page, slide, idx, text, figure):
+    """Compose a short paper report with a common baseline for the section header."""
+    x,y,w,h = page.box()
+    role = slide.get("story_role")
+    zh=bool(re.search(r"[一-鿿]",text))
+    en_labels={"context":"Research question","method":"Study design","result":"Results","limit":"Scope"}
+    zh_labels={"context":"研究问题","method":"研究设计","result":"研究结果","limit":"适用范围"}
+    label=(zh_labels if zh else en_labels).get(role)
+    if not label or (figure and role!="result"):
+        return
+    if role=="result" and re.search(r"\bsecondary\b|次要",text,re.I):
+        label="次要结局" if zh else "Secondary outcome"
+    if role=="result" and slide.get("paper_report") and re.search(r"\bexploratory\b|探索性",text,re.I):
+        label="探索性分析" if zh else "Exploratory analysis"
+    if role=="result" and _PAPER_PRIMARY.search(text) and not _SIDE_RESULT.search(text):
+        label="主要结局" if zh else "Primary outcome"
+    page.text("section", f"{idx:02d}    /    {label}", (x,y,w,32), 16, True, color=page.accent)
+    page.rect("section_rule",(x,y+40,w,2),page.accent)
+    y+=56
+    h-=56
+    claim=" ".join(text.split())
+    if not figure:
+        prompt=slide.get("discussion")
+        if role=="method" and re.search(r"not randomly assigned|not randomi[sz]ed|未随机|非随机",text,re.I):
+            prompt="哪些差异可能在匹配后仍然存在？" if zh else "Which differences could remain after matching?"
+            if not re.search(r"match|配对|匹配",text,re.I):
+                prompt="观察性比较能支持哪些推断？" if zh else "What can an observational comparison establish?"
+        if role in ("method","limit") and slide.get("bullets"):
+            prompt=slide["bullets"][0]
+        if slide.get("figure_warning"):
+            prompt=slide["figure_warning"]
+        if not prompt:
+            prompts = {"method":("Which observations form the comparison?", "哪些观测构成比较？"),
+                       "context":("What would count as evidence?", "用哪一项观测回答问题？"),
+                       "limit":("Where would the finding need independent validation?", "在哪些场景中需要独立验证？")}
+            if role in prompts:
+                prompt=prompts[role][int(zh)]
+        split=STEP*int(.63*h/STEP) if prompt else h
+        page.text("claim",_paper_heading(page,claim,w,28),(x,y,w,split),28,True,whole=True,min_size=20,cjk_spacing=zh)
+        if prompt:
+            page.text("discussion",prompt,(x,y+split,w,h-split),16,color=page.accent,
+                      panel=CARD,inset=16,whole=True)
+        return "statement"
+    caption="" if figure.get("mapped") else " ".join(figure["caption"].split())
+    if len(caption)>170 or caption==claim:
+        return
+    title_h=80 if len(page.metrics.lines(claim,20,w-1,"bold"))<=3 else 104
+    page.text("claim",_paper_heading(page,claim,w,22),(x,y,w,title_h),22,True,whole=True,min_size=18,cjk_spacing=zh)
+    y+=title_h+8
+    h-=title_h+8
+    table=figure.get("table") or {}
+    if table.get("selected_row"):
+        header=table["rows"][0]
+        row=table["rows"][table["selected_row"]-1]
+        widths=[max(page.metrics.width(" ".join(c["text"].split()),16,weight) for c,weight in
+                    ((k,"regular"),(v,"bold")))+20 for k,v in zip(header,row)]
+        if sum(widths)<=w and h>=204:
+            page.rect("table_strip",(x,y+h-80,w,80),CARD)
+            left=x
+            for j,(key,val,width) in enumerate(zip(header,row,widths)):
+                size=width+(w-sum(widths))/len(widths)
+                page.text(f"head{j}"," ".join(key["text"].split()),(left+8,y+h-76,size-16,32),
+                          16,color=page.accent,min_size=16)
+                page.text(f"cell{j}"," ".join(val["text"].split()),(left+8,y+h-44,size-16,40),
+                          16,True,min_size=16)
+                left+=size
+            h-=96
+    caption_h=0 if not caption else (40 if len(page.metrics.lines(caption,14,w-1,"regular"))==1 else 64)
+    detail = slide.get("interval_detail")
+    if detail and h-caption_h >= 230 and len(page.metrics.lines(detail,16,w-32,"regular")) <= 2:
+        page.text("interval_detail",detail,(x,y+h-64,w,64),16,color=page.accent,
+                  panel=CARD,inset=8,whole=True,min_size=16)
+        h -= 72
+    art_h=h-caption_h-8
+    if art_h<80:
+        return
+    ratio=min(w/figure["width"],art_h/figure["height"])
+    iw,ih=figure["width"]*ratio,figure["height"]*ratio
+    page.items.append(dict(t="image",id="figure",src=figure["src"],x=x+(w-iw)/2,
+                           y=y+(art_h-ih)/2,w=iw,h=ih))
+    page.text("caption",caption,(x,y+art_h+8,w,caption_h),14,color=MUTED,min_size=13)
+    return "figure_center"
+
+
+def _outline_page(page, slide, idx, text):
+    """Keep the estimate and its qualifications together inside the native template."""
+    role=slide["narrative_role"]
+    zh=bool(re.search(r"[一-鿿]",text))
+    titles={"context":("研究问题","Research question"),"contribution":("研究贡献","Contribution"),
+            "conclusion":("研究结论","Conclusion"),
+            "method":("研究设计","Study design"),"limit":("适用范围","Scope"),
+            "decision":("待讨论的建议","Recommendation"),"resource":("已记录的投入","Resources"),
+            "resource_gap":("尚待核算","Open costs"),"result":("观察结果","Findings"),
+            "progress":("当前进展","Progress")}
+    title=titles[role][0 if zh else 1]
+    if slide.get("pilot_comparison"):
+        title="先导试点" if zh else "Pilot study"
+    elif role=="decision" and re.search(r"下一步|计划|将要|next steps?|plan to",text,re.I):
+        title="下一步计划" if zh else "Next steps"
+    elif role=="resource" and "schedule" in slide.get("cost_topics",[]):
+        title="预计实施周期" if zh else "Estimated timeline"
+    elif role=="resource" and "budget" in slide.get("cost_topics",[]):
+        title="项目预算" if zh else "Project budget"
+    if role=="result" and _SIDE_RESULT.search(text):
+        title="探索性分析" if zh else "Exploratory analysis"
+    if role=="context" and not slide.get("pilot_comparison") and not _RESEARCH_QUESTION.search(text) and not re.search(r"whether|能否|是否|[？?]",text,re.I):
+        title="研究背景" if zh else "Background"
+    x,y,w,h=page.box()
+    prompt=slide.get("discussion") or slide["question"]
+    if zh and not re.search(r"[一-鿿]",prompt):
+        prompt=slide["question"]
+    if not zh and re.search(r"[一-鿿]",prompt):
+        prompt=_discussion(text,role) if role in ("context","method","limit","result","decision") else ""
+        if not prompt or re.search(r"[一-鿿]",prompt):
+            prompt={"resource":"Which costs were recorded and for what period?",
+                    "resource_gap":"Which costs still need to be measured?",
+                    "progress":"Which milestones have been reached?",
+                    "conclusion":"What does the evidence establish, and what remains unresolved?",
+                    "contribution":"How was this contribution evaluated?"}.get(role,"What evidence supports this statement?")
+    page.text("section",f"{idx:02d}    /    {title}",(x,y,w,40),16,True,color=page.accent,whole=True)
+    page.rect("rule",(x,y+48,w,1.5),page.accent)
+    question_h=max(88,STEP*int(h*.25/STEP))
+    area=h-64-question_h
+    # Choose the largest type that fits. A little reserve accommodates the
+    # difference between desktop line wrapping and local character metrics.
+    for size in range(28,17,-1):
+        width=w-24
+        lines=_paper_heading(page,text,width,size)
+        if zh and "\n" not in lines and page.metrics.width(text,size,"bold")>width:
+            # Keep the entire confidence interval together on the next line.
+            stops=[m.start() for m in re.finditer(r"[（(](?=\s*\d+(?:\.\d+)?\s*%)",text)]
+            cuts=[i for i in stops if i and max(page.metrics.width(part,size,"bold")
+                      for part in (text[:i],text[i:]))<=width]
+            if cuts:
+                lines=text[:cuts[0]]+"\n"+text[cuts[0]:]
+        if len(lines.splitlines())==1 and page.metrics.width(lines,size,"bold")>width:
+            if zh:
+                continue
+            lines="\n".join(page.metrics.lines(text,size,width,"bold"))
+        chunks=lines.splitlines()
+        if any(len(t.strip())<3 or re.match(r"^[，。；、！？,.!?:;)]",t.strip()) for t in chunks):
+            continue
+        if any(re.search(r"\d(?:[.]\d+)?$",a) and re.match(r"^(?:%|°|[mk]?[gsW]|seconds?|minutes?)\b",b,re.I)
+               for a,b in zip(chunks,chunks[1:])):
+            continue
+        if "".join(lines.split())!="".join(text.split()):
+            continue
+        try:
+            page.text("claim",lines,(x,y+64,w,area),size,True,whole=True,min_size=size,cjk_spacing=True)
+            break
+        except InputIssue:
+            continue
+    else:
+        raise InputIssue("constraint_conflict","该段落需要使用其他版式。")
+    page.text("discussion",prompt,(x,y+64+area,w,question_h),16,
+              color=page.accent,panel=CARD,inset=16,whole=True,cjk_spacing=True)
+    return prompt
+
+
+def _slide_items(slide, idx, profile, metrics, canvas, figure, history, contrast_limit=None):
     ev = slide.get("evidence") or {}
     if ev.get("checked") is False:
         raise InputIssue("missing_input:evidence", "页内主张缺少可逐字定位的引文。",
@@ -678,7 +1081,44 @@ def _slide_items(slide, idx, profile, metrics, canvas, figure, history):
     text, body = _page_content(slide)
     best = None
     discussion = slide.get("discussion")
-    if profile.get("id")=="p8" and slide.get("decision_brief") and not figure and not body and slide.get("question"):
+    if contrast_limit and not figure and not body:
+        candidate = _Page(canvas, profile, metrics)
+        try:
+            layout = _paper_page(candidate, dict(slide, discussion=contrast_limit), idx, text, None)
+            locator = _citation(ev) + "  ·  " + _citation(slide["note_evidence"])
+            if layout and not candidate.omissions and metrics.width(locator, 9) <= candidate.w-2*MARGIN:
+                best = (True, _ink_area(candidate)), layout, candidate
+                slide["discussion"] = contrast_limit
+        except InputIssue:
+            pass  # Keep the original question and full speaker note on a small canvas.
+    if best is None and profile.get("id")=="p6" and slide.get("paper_report") and (
+            not body or (slide.get("story_role") in ("method","limit") and len(body)==1 and not figure)):
+        candidate = _Page(canvas, profile, metrics)
+        try:
+            layout=_paper_page(candidate,slide,idx,text,figure)
+            if layout and not candidate.omissions:
+                best=(True,_ink_area(candidate)),layout,candidate
+                if figure and figure.get("table"):
+                    slide["figure"]["table"]["editable_extract"]=any(
+                        item["id"].startswith("cell") for item in candidate.items)
+        except InputIssue:
+            pass
+    if profile.get("id")=="p8" and figure and not body and slide.get("narrative_role")=="result":
+        candidate = _Page(canvas, profile, metrics)
+        try:
+            layout = _paper_page(candidate, dict(slide, story_role="result"), idx, text, figure)
+            if layout and not candidate.omissions:
+                best = (True, _ink_area(candidate)), layout, candidate
+        except InputIssue:
+            pass
+    if profile.get("id")=="p8" and slide.get("outline_template") and not body and not figure and slide.get("question"):
+        candidate=_Page(canvas,profile,metrics)
+        try:
+            discussion=_outline_page(candidate,slide,idx,text)
+            best=(True,_ink_area(candidate)),"statement",candidate
+        except InputIssue:
+            pass
+    if best is None and profile.get("id")=="p8" and slide.get("decision_brief") and not figure and not body and slide.get("question"):
         candidate = _Page(canvas, profile, metrics)
         x,y,w,h = candidate.box()
         labels = {"context":"研究问题与背景","method":"方法依据","limit":"适用边界",
@@ -706,7 +1146,7 @@ def _slide_items(slide, idx, profile, metrics, canvas, figure, history):
             discussion = prompt
         except InputIssue:
             pass
-    if slide.get("figure_issue") == "missing_or_invalid_mapped_picture" and not figure and not body:
+    if slide.get("figure_issue") == "missing_or_invalid_mapped_picture" and not figure and not body and not slide.get("figure_warning"):
         # A withheld figure leaves no second column. Keep the measurement with its verb.
         candidate = _Page(canvas, profile, metrics)
         x,y,w,h = candidate.box()
@@ -740,13 +1180,17 @@ def _slide_items(slide, idx, profile, metrics, canvas, figure, history):
         raise InputIssue("constraint_conflict", "完整分句在最小字号下仍放不进可用版式。", slide=idx)
     (_, coverage), layout, page = best
     slide["body_coverage"] = round(coverage, 4)
-    page.locate(_citation(ev) if discussion else ev.get("locator"))
+    footer = _citation(ev) if discussion or (profile.get("id")=="p6" and slide.get("paper_report")) else ev.get("locator")
+    if contrast_limit and slide.get("discussion") == contrast_limit:
+        footer += "  ·  " + _citation(slide["note_evidence"])
+    page.locate(footer)
     title = " ".join(it["s"] for it in page.items if it["id"].startswith("claim_") and it["t"] == "text")
     if layout != "number" and len(title.split()) > 12:
         slide["long_title"] = title
     slide["shortened"] = page.omissions
     if page.omissions:
-        slide["notes"] += "\n最小字号仍超出文本框，省略完整分句：" + " ".join(page.omissions)
+        slide["notes"] += ("\nOmitted for space at minimum font size. " if slide.get("english_notes")
+                           else "\n最小字号仍超出文本框，省略完整分句：") + " ".join(page.omissions)
     return {"layout": layout, "items": page.items, "notes": slide.get("notes", ""),
             "claim": slide.get("claim"), "source": slide}
 
@@ -756,6 +1200,16 @@ def _speaker_notes(slide):
     note = slide.get("notes") or ""
     question = slide.get("question") or "原文的哪些条件限定了这项结论？"
     locator = _citation(ev)
+    if slide.get("english_notes"):
+        lines = [note, locator]
+        if slide.get("end_min") is not None:
+            start, end = [round(slide[k] * 60) for k in ("start_min", "end_min")]
+            lines.append(f"Timing {start//60}:{start%60:02d}–{end//60}:{end%60:02d}")
+        if not slide.get("question") or re.search(r"[一-鿿]", question):
+            question = "What limits the interpretation of this evidence?"
+        if question not in note:
+            lines.append("Audience question · " + question)
+        return "\n".join(line for line in lines if line)
     if slide.get("end_min") is not None:
         start, end = [round(slide[k] * 60) for k in ("start_min", "end_min")]
         note += f"\n建议讲解时段 {start//60}:{start%60:02d}–{end//60}:{end%60:02d}"
@@ -826,8 +1280,17 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     if profile.get("id") == "p6":
         if os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "src", "paper_map.py")):
             from src.paper_map import MappedFigures, check_panels
+            from src import paper_sources
         else:
             from package_src.p6.src.paper_map import MappedFigures, check_panels
+            from package_src.p6.src import paper_sources
+        if mode != "edit":
+            paper = paper_sources.SourceFigures(materials, input_dir, work_dir, out_dir)
+            from .runner import _read_text
+            brief = _read_text(os.path.join(input_dir,"task.md"))
+            required = paper_sources.required_references(constraints,brief)
+            notes_lang = paper_sources.notes_language(constraints,brief)
+            constraints = dict(constraints, _display_refs=required)
         if "figure_map" in constraints or "figure_map" in case:
             mapped = MappedFigures(constraints.get("figure_map",case.get("figure_map")),input_dir)
 
@@ -846,18 +1309,33 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             slide["bullets"] = [b for b in bullets if b in paragraph]
         slide.pop("figure", None)
         slide.pop("figure_issue", None)
-        figure = mapped.resolve(slide, idx, paper) if mapped else paper.for_slide(slide)
+        if profile.get("id")=="p6" and not paper_sources.compatible(slide):
+            figure = None
+        else:
+            figure = mapped.resolve(slide, idx, paper) if mapped else paper.for_slide(slide)
         if profile.get("id")=="p6":
             figure = check_panels(slide,figure,paper,panel_rows,idx)
+            figure = paper_sources.bind(slide,figure,paper)
             if (constraints.get("citation_only") is True and not mapped and
                     not slide.get("require_figure") and slide.get("kind")!="figure" and
                     slide.get("figure_issue")=="no_matching_source_graphic" and
                     not slide.get("evidence_issues")):
                 slide.pop("figure_issue")
                 slide["citation_only"]=True
-                slide["notes"]+="\n本页仅引用图号和原文，材料中未匹配到图像。"
+                slide["notes"]+=("\nCitation only. The source graphic was unavailable." if slide.get("english_notes")
+                                 else "\n本页仅引用图号和原文，材料中未匹配到图像。")
+            if not figure and slide.get("figure_issue") and not slide.get("citation_only"):
+                warning = ("Graphic unavailable for verification. Check the original before presenting."
+                           if slide.get("english_notes") else "原图缺失或无法核验，放映前请复核原件。")
+                slide["figure_warning"] = slide["discussion"] = warning
+                slide["notes"] += "\n" + warning
 
-        return _slide_items(slide, idx, theme, metrics, canvas, figure, history)
+        limit = None
+        if (profile.get("id") == "p6" and not figure and not cim_path
+                and (spec.get("meta") or {}).get("producer") == "rules"
+                and slide.get("discussion") == _discussion(slide["claim"], "result")):
+            limit = paper_sources.contrast_limit(slide, spec["meta"].get("scope_targets") or {}, materials)
+        return _slide_items(slide, idx, theme, metrics, canvas, figure, history, limit)
 
     authored = read_json(cim_path) if mode and cim_path else None
     if mode == "edit" and os.path.isfile(source):
@@ -917,26 +1395,49 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                     pages[original.slide_id] = page["layout"]
             return pages
 
-        native, reports["edit_log"] = pptxout.edit_deck(source, pptx_path, edits, format_edits, input_dir)
+        edit_options = {}
+        if profile.get("id") == "p7":
+            if os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "src", "edit_review.py")):
+                from src.edit_review import Review
+            else:
+                from package_src.p7.src.edit_review import Review
+            edit_options["review"] = Review(materials)
+        native, reports["edit_log"] = pptxout.edit_deck(source, pptx_path, edits, format_edits, input_dir,
+                                                       **edit_options)
         reports["edit_log"]["source"] = os.path.basename(source)
         rejected = reports["edit_log"]["rejected"]
         if rejected:
-            issue = InputIssue("unsupported_edit", "缩写改变了原文的数字、单位、比较方向、否定、因果、语气或适用范围，已保留对应原文。",
-                               rejected=rejected)
+            message = "缩写改变了原文的数字、单位、比较方向、否定、因果、语气或适用范围，已保留对应原文。"
+            if profile.get("id") == "p7":
+                message = "编辑未通过原意、完整图号或数据类别核对，已保留对应内容。请核查 edit_log.rejected。"
+            issue = InputIssue("unsupported_edit", message, rejected=rejected)
         with io.BytesIO() as replay_file:
-            _, replay = pptxout.edit_deck(source, replay_file, edits, format_edits, input_dir)
+            _, replay = pptxout.edit_deck(source, replay_file, edits, format_edits, input_dir, **edit_options)
         saved_rows = reports["edit_log"]["slides"]
         edit_replay = {"scope": reports["edit_log"]["hash_scope"] + ", slide order",
                        "first": [r["after"] for r in saved_rows],
                        "replay": [r["after"] for r in replay["slides"]]}
         edit_replay["ok"] = saved_rows == replay["slides"]
         spec = {"slides": _edited_specs(native, case, materials, reports["edit_log"]["operations"])}
+        if profile.get("id") == "p7":
+            edit_options["review"].anchor_edits(spec["slides"], reports["edit_log"]["operations"],
+                                                case.get("slide_evidence") or {})
         for spec_slide, row in zip(spec["slides"], saved_rows):
             spec_slide["rendered_layout"] = row.get("composition", "original")
     elif mode == "outline":
         from .runner import _read_text
-        spec = _outline_spec(materials, constraints, authored, _read_text(os.path.join(input_dir,"task.md")))
+        if os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "src", "outline_figures.py")):
+            from src import outline_figures
+        else:
+            from package_src.p8.src import outline_figures
+        brief = _read_text(os.path.join(input_dir,"task.md"))
+        paper = outline_figures.OutlineFigures(materials, input_dir, work_dir, out_dir)
+        requested_figures = outline_figures.required(constraints, brief)
+        spec = _outline_spec(materials, constraints, authored, brief)
         reports["outline"] = spec
+        missing_slots=(spec.get("brief_coverage") or {}).get("unresolved")
+        if missing_slots:
+            issue=issue or InputIssue("semantic_incomplete","主讲仍缺材料或页数不足，请复核 "+", ".join(missing_slots))
         if not spec["pacing"]["fits"] or (spec["pacing"].get("recheck") and not spec["pacing"].get("short_script_verified")):
             issue = InputIssue("constraint_conflict", "主讲时间不足，详见 outline.json 的 pacing 逐页压缩建议。")
         if len({s["claim"] for s in _candidates(materials, include_heading_fallback=False)}) < 2:
@@ -980,7 +1481,13 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             block = paper.blocks.get(ev.get("locator"))
             title = slide.get("claim") or ""
             quote = ev.get("quote") or ""
-            support = pptxout.template_title_support(title, quote, block[1]["text"] if block else quote)
+            if (migration and not authored and ev.get("checked") and block
+                    and block[0].get("kind") == "pptx" and block[1].get("page") == slide["no"]
+                    and block[1].get("original_title") == title and quote == block[1]["text"]):
+                # A full original title may contain punctuation, e.g. "Table 2. Results".
+                support = "verbatim"
+            else:
+                support = pptxout.template_title_support(title, quote, block[1]["text"] if block else quote)
             if not authored and slide.get("section_heading"):
                 title = slide["section_heading"]
                 support = "section_heading"
@@ -1001,7 +1508,8 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             return title, body, figure
 
         native, template_report = pptxout.adapt_template(
-            template, pptx_path, spec["slides"], constraints.get("layouts", []), template_page)
+            template, pptx_path, spec["slides"], constraints.get("layouts", []), template_page,
+            use_hans=mode == "template")
         if mode == "template" and template:
             native = native_tasks.handle_partial_geometry(native, pptx_path, template_report)
         if mode == "edit":
@@ -1021,8 +1529,27 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                 issue = InputIssue("missing_input:template", "缺少模板，已使用内置宽屏母版。")
     else:
         spec = load_spec(work_dir, materials, constraints, profile, explicit=cim_path, stage=stage)
+        if profile.get("id") == "p6":
+            rows = spec.get("slides") or []
+            automatic = (spec.get("meta") or {}).get("producer") == "rules"
+            for pos, row in enumerate(rows):
+                quote = (row.get("evidence") or {}).get("quote") or row.get("claim", "")
+                row.pop("interval_detail", None)
+                if automatic and row.get("paper_report"):
+                    detail = row.get("note_evidence") or {}
+                    targets = (spec.get("meta") or {}).get("scope_targets") or {}
+                    if detail.get("checked") and any(
+                            target["locator"] == detail["locator"] and target["quote"] == detail["quote"]
+                            for target in targets.get("primary_interval", [])):
+                        row["interval_detail"] = detail["quote"]
+                row["english_notes"] = notes_lang == "en" or (not notes_lang and
+                    bool(re.search(r"[A-Za-z]", quote)) and not re.search(r"[一-鿿]", quote))
+                if row["english_notes"] and automatic:
+                    nxt = rows[pos+1] if pos+1 < len(rows) else {}
+                    row["notes"], row["question"] = paper_sources.guidance(
+                        row, row.get("story_role") or _talk_role(quote), nxt.get("story_role"), _citation)
         if not spec.get("slides"):
-            spec["slides"] = _candidates(materials)[:1]
+            spec["slides"] = _candidates(materials, preserve_attribution=profile.get("id")=="p6")[:1]
             issue = InputIssue("missing_input:claims", "材料仅支持简要摘录，已生成单页幻灯片。")
     if profile["deck"].get("evidence", True) is False:
         for slide in spec.get("slides", []):
@@ -1033,14 +1560,14 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             if slide.get("kind") == "figure":
                 _figure_caption(slide, materials)
             if profile.get("id")=="p6" and mode!="edit" and cim_path:
-                _restore_scope(slide,materials)
+                _restore_scope(slide,materials,preserve_attribution=True)
             else:
                 _anchor(slide, materials)
 
     slides = spec.get("slides") or []
     if profile.get("id")=="p6" and (spec.get("meta") or {}).get("excluded_reference_blocks"):
         reports["selection"] = dict(excluded_reference_blocks=spec["meta"]["excluded_reference_blocks"],
-                                    selected=[dict(claim=s["claim"],role=_talk_role(s["claim"]),
+                                    selected=[dict(claim=s["claim"],role=s.get("story_role") or _talk_role(s["claim"]),
                                                    locator=s["evidence"]["locator"]) for s in slides])
     if not mode and constraints.get("slide_count") and len(slides) > int(constraints["slide_count"]):
         slides = slides[:int(constraints["slide_count"])]
@@ -1099,6 +1626,14 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     write_json(os.path.join(work_dir, "deck.json"), spec)
 
     # ---- render
+    pptx_info = ({"bytes": os.path.getsize(pptx_path)} if native is not None else
+                 pptxout.write_deck(deck, pptx_path, png_dir=None, template=template))
+    if generated and template and native is None:
+        from . import office_pdf
+        size = (deck["canvas"]["w"], deck["canvas"]["h"])
+        pdf_info, native_render = office_pdf.render(pptx_path, pdf_path, len(slides), size)
+        if pdf_info is None:
+            issue = issue or InputIssue("missing_input:office_renderer", native_render["detail"])
     if pdf_info is None:
         pdf_info = pdfout.write_pages([{"canvas": deck["canvas"], "items": s["items"]}
                                        for s in deck["slides"]], pdf_path, fontset,
@@ -1111,8 +1646,6 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
         pngs.append(png_path)
     sheet = raster.contact_sheet(pngs, os.path.join(out_dir, "contact-sheet.png"), cols=3)
 
-    pptx_info = ({"bytes": os.path.getsize(pptx_path)} if native is not None else
-                 pptxout.write_deck(deck, pptx_path, png_dir=None, template=template))
     reopened = pptxout.reopen_report(pptx_path)
     if native is None:
         reports["template_report"] = {"source": os.path.basename(template) if template else "builtin",
@@ -1163,6 +1696,10 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             {"slide": n, "pptx_text_and_notes": a, "pdf_text": b}
             for n, (a, b) in enumerate(zip(aligned, matched), 1)]
         if template:
+            if native_render:
+                reports["template_report"]["render"] = native_render
+                checks["pdf"].update(native_render)
+                checks["pdf"]["checks"]["rendered_from_pptx"] = native_render["fidelity"] == "native"
             checks["pdf"]["checks"].pop("page_size_16_9")
             checks["pdf"]["checks"]["matches_pptx_size"] = all(
                 abs(v - actual) < 0.1 for v, actual in zip(pdf_info["page_pt"], reopened["slide_size_pt"]))
@@ -1196,12 +1733,22 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             if mode == "edit" and not any(s["notes"] for s in slides):
                 del checks["pptx"]["checks"]["has_notes"]
             if mode in ("edit", "template") and native_render and native_render.get("fidelity") == "native":
-                rows = native_tasks.verify_pdf(native, pdf_path)
+                if mode == "template":
+                    rows = native_tasks.verify_pdf(native, pdf_path, template_rows=reports["template_report"]["slides"])
+                else:
+                    rows = native_tasks.verify_pdf(native, pdf_path)
                 checks["pdf"]["native_text_audit"] = rows
                 checks["pdf"]["checks"]["native_page_text"] = len(rows) == len(slides) and all(
                     not row["missing"] for row in rows)
-    if mode in ("edit", "template"):
+    if mode == "template":
+        # Collect page-level font diagnostics even if migration already needs review.
+        template_issue = native_tasks.delivery_issue(mode, reports, checks)
+        issue = issue or template_issue
+    elif mode == "edit":
         issue = issue or native_tasks.delivery_issue(mode, reports, checks)
+    if profile.get("id")=="p8" and constraints.get("slide_count",0)>len(slides):
+        issue=issue or InputIssue("missing_input:claims",
+            f"可核对的独立主张不足，要求 {constraints['slide_count']} 页，已交付 {len(slides)} 页，请补充材料。")
     if profile.get("id") in ("p6","p8") and mode!="edit":
         conflicts = [dict(locator=b["locator"],quote=sentence,reason="source_identity_conflict")
                      for _,b in mat_mod.all_blocks(materials)
@@ -1216,6 +1763,32 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                     target.setdefault("evidence_issues",[]).append(entry)
         if conflicts or any(s.get("figure_issue") or s.get("evidence_issues") for s in slides):
             issue=issue or InputIssue("semantic_incomplete","来源身份、单位或图像待复核，详见 uncertainty 和来源复核记录。")
+    if (profile.get("id")=="p6" and mode!="edit" and constraints.get("_display_refs")) or (
+            mode=="outline" and requested_figures):
+        coverage = (outline_figures.coverage(slides, requested_figures) if mode=="outline"
+                    else paper_sources.coverage(slides, constraints["_display_refs"]))
+        reports["required_figures"] = coverage
+        checks["evidence"]["required_figures"] = coverage
+        checks["evidence"]["ok"] &= coverage["ok"]
+        if not coverage["ok"]:
+            issue = issue or InputIssue("semantic_incomplete", "指定图表未全部展示，请核对 required_figures.json。")
+    if profile.get("id")=="p6" and mode!="edit":
+        targets=(spec.get("meta") or {}).get("scope_targets") if (spec.get("meta") or {}).get("producer")=="rules" else None
+        if targets:
+            scope=paper_sources.scope_report(targets,deck["slides"])
+            reports["paper_scope"]=scope
+            checks["evidence"]["paper_scope"]=scope
+            checks["evidence"]["ok"] &= scope["ok"]
+            if not scope["ok"]:
+                issue=issue or InputIssue("semantic_incomplete","样本、区间或适用范围缺失，或区间归属待核对，请查 paper_scope.json。")
+    if profile.get("id")=="p6" and generated and tpl and not template:
+        checks["pptx"]["checks"]["requested_template"] = False
+    if profile.get("id")=="p6" and mode!="edit" and any((s.get("figure") or {}).get("clip") for s in slides):
+        audit = paper_sources.audit(slides, paper, pptx_path, pdf_path)
+        reports["pdf_figure_audit"] = audit
+        checks["pptx"]["checks"]["pdf_figures"] = audit["ok"]
+        if not audit["ok"]:
+            issue = issue or InputIssue("semantic_incomplete", "原图与成品回读不一致，请核对 pdf_figure_audit.json。")
     if panel_rows:
         reports["panel_audit"]=panel_rows
         if not all(r["ok"] for r in panel_rows):
@@ -1257,10 +1830,12 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     if mode in ("edit", "template") and native is not None:
         native_tasks.trace_objects(native, slides, materials, source if migration or edit_replay else None,
                                    reports.get("edit_log"))
+        if profile.get("id") == "p7" and edit_replay:
+            edit_options["review"].check_evidence(slides)
     for i, s in enumerate(slides, 1):
         ev = dict(s.get("evidence") or {})
         claims.append({"slide": i, "claim": s.get("claim"), "evidence": ev,
-                       **({"figure":s["figure"]} if mapped and (s.get("figure") or {}).get("mapped") else {}),
+                       **({"figure":s["figure"]} if profile.get("id") in ("p6","p8") and mode!="edit" and s.get("figure") else {}),
                        **({"objects": s["objects"]} if "objects" in s else {}),
                        **({"note_evidence": s["note_evidence"]} if s.get("note_evidence") else {})})
     notes = {"total_chars": sum(len(s.get("notes") or "") for s in slides),
@@ -1284,6 +1859,12 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                "outline": outline, "claims": claims, "notes": notes, **reports,
                "slides": {"count": len(slides), "size_pt": deck["canvas"],
                           "preview_files": len(pngs)}})
+    if profile.get("id") in ("p6","p8") and reports.get("required_figures",{}).get("missing"):
+        result["uncertainty"].append(dict(item="required_figures", reason="required_figure_not_displayed",
+                                          missing=reports["required_figures"]["missing"]))
+    if profile.get("id")=="p6" and reports.get("paper_scope",{}).get("missing"):
+        result["uncertainty"].append(dict(item="paper_scope", reason="scope_missing_from_talk",
+                                          missing=reports["paper_scope"]["missing"]))
 
     sc = {"profile": profile.get("id"), "case_id": result.get("case_id"),
           "status": status,
@@ -1320,13 +1901,20 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
 
     if mode == "edit" and reports["edit_log"].get("starting_deck") == "generated":
         result["starting_deck"] = "generated"
+    if "contract" in sc["would_block_release"] and not issue:
+        issue=InputIssue("contract_incomplete","未完成全部交付字段，请核对 _contract_report.unresolved。")
     explain(result, issue)
     write_json(os.path.join(out_dir, "slide_evidence.json"),
-               {"case_id": case.get("case_id"), "slides": claims})
-    write_text(os.path.join(out_dir, "speakers_notes.md"), _notes_md(slides))
+               {"case_id": result["case_id"], "slides": claims})
+    write_text(os.path.join(out_dir, "speakers_notes.md"), _notes_md(slides, profile.get("id") == "p6"))
     notices = []
     if mode=="outline":
         pace=spec["pacing"]
+        if os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "src", "briefing.py")):
+            from src.briefing import answer_notes
+        else:
+            from package_src.p8.src.briefing import answer_notes
+        notices.append(answer_notes(spec))
         origin="逐页输入记录" if pace["source"]=="provided_laps" else "仅主张朗读估算，不含展开讲解"
         notices.extend(["## 控时复核", f"{origin}合计 {pace['required_seconds']:g} 秒，主讲预算 {pace['budget_seconds']:g} 秒。"])
         for row in pace["pages"]:
@@ -1369,6 +1957,8 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                constraints.get("duration_min"), spec.get("qa_window"),
                spec.get("qa_backup") if mode == "outline" else None) +
                ("\n\n"+"\n".join(notices) if notices else ""))
+    from .selfcheck import reconcile
+    reconcile(sc,result)
     write_json(os.path.join(out_dir, "selfcheck.json"), sc)
     write_text(os.path.join(out_dir, "selfcheck.md"), _selfcheck_md(sc))
     result["qa"]["seconds"] = round(time.time() - t0, 3)
@@ -1503,7 +2093,7 @@ def _uncertainty(materials, checks, constraints, slides) -> list:
     return out
 
 
-def _notes_md(slides) -> str:
+def _notes_md(slides, label_sources=False) -> str:
     lines = ["# Speaker notes", ""]
     for i, s in enumerate(slides, 1):
         lines.append("## Slide %d — %s" % (i, (s.get("claim") or "")))
@@ -1511,7 +2101,11 @@ def _notes_md(slides) -> str:
         lines.append(s.get("notes") or "_no notes_")
         quote = (s.get("evidence") or {}).get("quote")
         if quote:
-            lines.extend(["", quote])
+            if label_sources:
+                label = "Source quotation" if s.get("english_notes") else "原文引句"
+                lines.extend(["", f"**{label}** · {_citation(s['evidence'])}", "", "> " + quote.replace("\n", "\n> ")])
+            else:
+                lines.extend(["", quote])
         lines.append("")
     return "\n".join(lines)
 
@@ -1524,7 +2118,11 @@ def _outline_md(slides, total, budget, qa_window=None, qa_backup=None) -> str:
         lines.append("| %d | %s | %s | %s |" % (
             i, (s.get("claim") or "").replace("|", "\\|"), s.get("minutes"),
             _citation(ev) or ev.get("figure") or "-"))
-    if qa_window:
+    if qa_window and slides and all(s.get("english_notes") for s in slides):
+        lines.extend(["", "## Timing", ""])
+        lines.extend(f"- Slide {s['no']} · {s['start_min']:g}–{s['end_min']:g} min" for s in slides)
+        lines.append(f"- Q&A · {qa_window['start_min']:g}–{qa_window['end_min']:g} min")
+    elif qa_window:
         lines.extend(["", "## 时间安排", ""])
         lines.extend(f"- 第 {s['no']} 页：{s['start_min']:g}–{s['end_min']:g} 分钟" for s in slides)
         lines.append(f"- 问答：{qa_window['start_min']:g}–{qa_window['end_min']:g} 分钟")
@@ -1552,6 +2150,17 @@ def _selfcheck_md(sc) -> str:
         d = c["detail"]
         if c["name"] == "evidence":
             detail = "%d/%d slide quotes re-sliced" % (d.get("passed", 0), d.get("checked", 0))
+            if sc.get("profile")=="p6":
+                missing=d.get("required_figures",{}).get("missing")
+                if missing:
+                    detail+="，未展示指定图表 "+"、".join(missing)
+                omitted=d.get("paper_scope",{}).get("missing")
+                if omitted:
+                    labels={"sample":"样本数量","scope":"适用范围","primary_interval":"主要比较区间",
+                            "unresolved_interval":"区间归属不明，请核对单位和比较对象"}
+                    detail+="，待核对 "+"、".join(labels.get(k,k) for k in omitted)+"，见 paper_scope.json"
+        elif sc.get("profile")=="p6" and c["name"]=="export" and d.get("pptx",{}).get("requested_template") is False:
+            detail="缺少指定模板，已用内置画布生成待复核稿。"
         elif c["name"] == "structure":
             detail = "problems: %s" % (d.get("problems") or "none")
         elif c["name"] == "notes":
@@ -1567,7 +2176,7 @@ def _selfcheck_md(sc) -> str:
     lines += ["", "**Verdict**: %s — %s" % (verdict, sc["summary"]), ""]
     return "\n".join(lines)
 
-def _restore_scope(slide, materials):
+def _restore_scope(slide, materials, preserve_attribution=False):
     """An exact substring may exclude the source's negation or qualification."""
     _anchor(slide, materials)
     ev=slide["evidence"]
@@ -1580,12 +2189,15 @@ def _restore_scope(slide, materials):
     if start<0 or text[start:start+len(quote)]!=quote:
         return
     end=start+len(quote)
-    separators=[m.end() for m in re.finditer(
-        r"(?<=[。！？])|(?<=[.!?])(?<!\bFig\.)(?<!\bEq\.)(?<!\bTab\.)\s+",text,re.I)]
+    boundary=r"(?<=[。！？])|(?<=[.!?])(?<!\bFig\.)(?<!\bEq\.)(?<!\bTab\.)"
+    if preserve_attribution:
+        boundary+=r"(?<!\bet\sal\.)"
+    separators=[m.end() for m in re.finditer(boundary+r"\s+",text,re.I)]
     left=max([0]+[pos for pos in separators if pos<=start])
     right=min([len(text)]+[pos for pos in separators if pos>=end])
     omitted=text[left:start]+" "+text[end:right]
-    if not re.search(r"\b(?:no|never|not|without|neither|only|except|may|might|unless|insufficient|unlikely|inconclusive|exploratory|unrelated|restricted|limited|among|excluding|subgroup|preliminary|potentially|uncertain|cannot)\b|n’t\b|n't\b|未|无|不|非|可能|仅|只在|限于|局限|亚组|初步|尚缺|无法|探索性",omitted,re.I):
+    lost_source = preserve_attribution and _cited_report(text[left:right]) and not _cited_report(quote)
+    if not lost_source and not re.search(r"\b(?:no|never|not|without|neither|only|except|may|might|unless|insufficient|unlikely|inconclusive|exploratory|unrelated|restricted|limited|among|excluding|subgroup|preliminary|potentially|uncertain|cannot)\b|n’t\b|n't\b|未|无|不|非|可能|仅|只在|限于|局限|亚组|初步|尚缺|无法|探索性",omitted,re.I):
         return
     restored=text[left:right].strip()
     if not restored or restored==quote:
@@ -1593,7 +2205,8 @@ def _restore_scope(slide, materials):
     slide["supplied_claim"]=slide.get("claim")
     slide["claim"]=restored
     slide["evidence"]={"locator":ev["locator"],"quote":restored}
-    slide["notes"]=(slide.get("notes") or "")+"\n原引文缺少限定语，已回到完整原句。"
+    slide["notes"]=(slide.get("notes") or "")+("\nThe full sentence restores a missing qualification."
+        if slide.get("english_notes") else "\n原引文缺少限定语，已回到完整原句。")
     slide["bullets"]=[]
     _anchor(slide,materials)
 
@@ -1672,13 +2285,26 @@ def _talk_role(sentence):
     return "context"
 
 
-def _candidates(materials, include_heading_fallback=True):
+def _cited_report(text):
+    """Only standalone attribution, never a trailing citation to an in-study finding."""
+    if re.match(r"^\s*(?:本(?:研究|项目|文|次|组|团队)|我们|与|相比|相较|对比)", text):
+        return False
+    return bool(re.match(
+        r"^\s*(?:(?:据|根据)?(?:相关|已有|以往|既有)?文献(?:记载|报道|显示|指出|表明|报告)|"
+        r"[\u4e00-\u9fff]{1,5}等(?:人)?\s*(?:[（(]\d{4}[a-z]?[）)]|\[\d+(?:,\s*\d+)*\])?\s*(?:的研究|研究|主要结果|曾|报道|报告|发现|指出|认为|观察到|显示|表明)|"
+        r"(?:according to\s+)?[\w'’\-]+\s+et\s+al\.(?:\s*\(\d{4}[a-z]?\)|\s*\[\d+\])?\s*(?:,|reported|showed|observed|found|demonstrated|concluded|estimated|recorded|noted|suggested))",
+        text,re.I))
+
+
+def _candidates(materials, include_heading_fallback=True, preserve_attribution=False):
     pool = []
     for _, block in mat_mod.all_blocks(materials):
         if block["kind"] == "heading":
             continue
         # A numbered source reference (e.g. "Fig. 2") belongs to its claim.
         boundary = r"(?<=[.!?])(?<!\bFig\.)(?<!\bFigs\.)(?<!\bEq\.)(?<!\bEqs\.)(?<!\bTab\.)\s+|(?<=[。！？])"
+        if preserve_attribution:
+            boundary = boundary.replace(r"\s+|",r"(?<!\bet\sal\.)\s+|")
         for sentence in re.split(boundary, block["text"], flags=re.I):
             sentence = sentence.strip()
             if sentence:
@@ -1754,17 +2380,55 @@ def _talk_budget(constraints, count):
     return total, reserved, total - reserved
 
 
+def _outline_bibliography(materials):
+    """Enter only at a stand-alone bibliography marker. Reset per document."""
+    excluded=set()
+    for src in materials.get("sources",[]):
+        refs=False
+        for block in src.get("blocks",[]):
+            label=block["text"].strip().strip("# ：:。.")
+            if re.fullmatch(r"(?:\d+(?:\.\d+)*\.?\s*)?(?:references|bibliography|works cited|literature cited|参考文献|引用文献)",label,re.I):
+                refs=True
+            elif refs and re.match(r"^(?:appendix\b|supplement(?:ary)?\b|附录|补充材料)",label,re.I):
+                refs=False
+            if refs:
+                excluded.add(block["locator"])
+    return excluded
+
+
 def _outline_spec(materials, constraints, authored=None, brief=""):
+    if os.path.isfile(os.path.join(os.path.dirname(__file__), "..", "src", "briefing.py")):
+        from src import briefing
+        from src.pacing import estimate
+    else:
+        from package_src.p8.src import briefing
+        from package_src.p8.src.pacing import estimate
+    pilot=set()
+    def prior(text):
+        return bool(text in pilot or _cited_report(text) or briefing.PRIOR.search(text) or briefing.PRIOR_TRIAL.search(text) or _priority(text)==3)
     # Abstracts and conclusions often repeat a result. Reserve one slot per
     # distinct sentence and retain the first material locator for each.
     source_claims = {}
-    for candidate in _candidates(materials):
+    excluded = _outline_bibliography(materials)
+    furniture=briefing.background_blocks(materials)
+    for candidate in _candidates(materials,include_heading_fallback=False,preserve_attribution=True):
+        if candidate["evidence"]["locator"] in excluded | furniture or briefing.CAPTION_ONLY.fullmatch(candidate["claim"]):
+            continue
         key = " ".join(candidate["claim"].split())
         source_claims.setdefault(key, candidate)
     if authored:
         for row in authored["slides"]+list(authored.get("qa_backup") or []):
-            _restore_scope(row,materials)
+            if row.get("notes"):
+                row["authored_notes"]=row["notes"]
+            if row.get("question"):
+                row["authored_question"]=True
+            _restore_scope(row,materials,preserve_attribution=True)
+            if row["evidence"].get("locator") in excluded:
+                raise InputIssue("constraint_conflict","主讲或备答引用了文末书目，请定位正文中讨论该文献的段落。")
+            if row["evidence"].get("locator") in furniture:
+                raise InputIssue("constraint_conflict","请用正文支持主张，检查是否误引了标题或页码。")
     pool = authored["slides"] if authored else list(source_claims.values())
+    pilot=briefing.pilot_context(materials,list(source_claims.values()))
     if not pool:
         raise InputIssue("missing_input:claims", "提纲需要至少一条可引用的主张。")
     audience = constraints.get("audience", "一般学术听众")
@@ -1779,7 +2443,7 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
     if defense:
         order = ("result", "contribution", "method", "limit", "context", "decision")
     elif review:
-        order = ("result", "method", "limit", "context", "decision")
+        order = ("result", "method", "limit", "conclusion", "context", "decision")
 
     lab = not (defense or review) and bool(re.search(r"组会|课题组|lab meeting",audience,re.I))
     if lab:
@@ -1791,47 +2455,95 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
 
 
     def narrative_role(text):
-        if (board and costs.search(text) and _priority(text)<3 and
+        if prior(text):
+            return "context"
+        if not (lab or board) and briefing.interpretation(text,_RESEARCH_QUESTION,_SIDE_RESULT):
+            return "conclusion"
+        if lab and briefing.FUTURE.search(text):
+            return "decision"
+        if board and briefing.SCHEDULE.search(text) and not re.search(r"建议|recommend",text,re.I):
+            if briefing.GAP.search(text):
+                return "resource_gap"
+            if re.search(r"\d",text):
+                return "resource"
+        if (board and (costs.search(text) or briefing.MONEY.search(text)) and _priority(text)<3 and
                 not _RESEARCH_QUESTION.search(text) and
                 not re.search(r"建议|申请|拟投入|recommend|propose",text,re.I)):
             if re.search(r"未(?:知|评估|核算|测算|确定|提供)|不详|unknown|not (?:assessed|estimated|available)",text,re.I):
                 return "resource_gap"
             if re.search(r"\d[\d,.]*\s*(?:万?元|小时|人日|工时|hours?|USD|CNY)|[$￥¥]\s*\d",text,re.I) and _talk_role(text)!="result":
                 return "resource"
-        if lab and _PROGRESS.search(text) and not _RESEARCH_QUESTION.search(text):
+        if lab and (_PROGRESS.search(text) or re.match(r"^(?:本组|我们|团队)?完成了", text)) and not _RESEARCH_QUESTION.search(text):
             return "progress"
+        if (lab or board) and briefing.DESIGN.search(text) and not _RESEARCH_QUESTION.search(text) and not re.search(r"主要结果|主要结局|primary outcome|primary result",text,re.I):
+            return "method"
         if defense and _priority(text) < 3 and re.search(
-                r"本文贡献|创新(?:点|之处)|首次提出|our (?:main )?contribution|we (?:introduce|propose|developed) (?:a )?(?:new|novel)", text, re.I):
+                r"本文贡献|创新(?:点|之处)|首次提出|^(?:本研究|本文|我们)(?:提出|开发|设计)(?:了)?|our (?:main )?contribution|we (?:introduce|propose|developed) (?:a )?(?:new|novel)", text, re.I):
             return "contribution"
-        return _talk_role(text)
+        return briefing.brief_role(_talk_role(text),text,prior,_RESEARCH_QUESTION)
 
     if board:
         order = ("result","limit","resource_gap","resource","decision","context","method")
+    if not (board or lab or review):
+        order += ("conclusion",)
     requested = _brief_terms(brief)
     ranked = pool if authored else sorted(pool, key=lambda s: (
-        order.index(narrative_role(s["claim"])), _priority(s["claim"]),
+        order.index(narrative_role(s["claim"])),
+        -1 if review and narrative_role(s["claim"])=="method" and briefing.VALIDATION.search(s["claim"]) else 3 if prior(s["claim"]) else _priority(s["claim"]),
+        -int(board and narrative_role(s["claim"])=="resource" and bool(briefing.MONEY.search(brief)) and bool(briefing.MONEY.search(s["claim"]))),
+        -int(defense and narrative_role(s["claim"])=="method" and bool(briefing.VALIDATION.search(s["claim"]))),
         -len(requested & _brief_terms(s["claim"]))))
+    if not authored and briefing.BACKUP_ONLY.search(brief):
+        ranked=[s for s in ranked if not _SIDE_RESULT.search(s["claim"])]
     # Cover distinct roles before spending spare slides on another detail of the same kind.
     chosen = list(ranked[:count])
     if not authored:
         first = {}
         for s in ranked:
             first.setdefault(narrative_role(s["claim"]), s)
-        chosen = (list(first.values()) + [s for s in ranked if s not in first.values()])[:count]
+        leads=list(first.values())
+        if briefing.split_requested(brief) and "result" in first:
+            main=first["result"]
+            secondary=next((s for s in ranked if narrative_role(s["claim"])=="result" and
+                           _SIDE_RESULT.search(s["claim"]) and s!=main),None)
+            if secondary and not _SIDE_RESULT.search(main["claim"]):
+                leads.insert(leads.index(main)+1,secondary)
+        chosen=(leads + [s for s in ranked if s not in leads])[:count]
         if specialist and "result" in first and first["result"] not in chosen:
             chosen[-1] = first["result"]
         sequence = (("context", "method", "result", "limit", "decision") if specialist else
                     ("result", "context", "method", "limit", "decision"))
         if defense:
-            sequence = ("context", "contribution", "method", "result", "limit", "decision")
+            sequence = ("context", "contribution", "method", "result", "limit", "conclusion", "decision")
         elif review:
-            sequence = order
+            # Selection priority differs from the order in which we present
+            # evidence. State the question before explaining the design.
+            sequence = ("result","context","method","limit","conclusion","decision")
         elif lab:
             sequence = ("context","method","progress","result","limit","decision")
         elif board:
             sequence = ("result","context","method","limit","resource","resource_gap","decision")
+        else:
+            sequence = sequence[:-1]+("conclusion","decision")
         chosen.sort(key=lambda s: sequence.index(narrative_role(s["claim"])))
+        chosen=briefing.arrange(briefing.requested_order(brief),chosen,ranked,narrative_role,count,_SIDE_RESULT,prior)
+    coverage={}
+    if not authored:
+        chosen,coverage=briefing.decision_pages(pool,chosen,brief,count,narrative_role,prior,_SIDE_RESULT,board,lab,pilot)
+        chosen=briefing.prioritize(chosen,brief,narrative_role,board,defense)
+        for needed in briefing.outline_requirements(brief,defense):
+            matches=[r for r in chosen if narrative_role(r["claim"])==needed and not prior(r["claim"])
+                     and not _SIDE_RESULT.search(r["claim"])]
+            if matches:
+                coverage.setdefault("locators",{}).setdefault(needed,matches[0]["evidence"]["locator"])
+            else:
+                pending=coverage.setdefault("unresolved",[])
+                if needed not in pending:
+                    pending.append(needed)
+        if not chosen:
+            raise InputIssue("missing_input:claims","没有可用于主讲的独立证据，补充分析仅进入备答。")
     prompts = {
+        "conclusion": ("核对研究结论与证据范围", "原文支持哪些结论？"),
         "resource": ("核对材料列出的投入、周期和计量单位", "哪些投入随规模变化？"),
         "resource_gap": ("标出未核算的投入，不将缺失值当成零", "还缺哪项成本记录？"),
         "progress": ("说明已完成的工作，列出待核实的下一步", "哪些环节已完成，哪些还需要新的记录？"),
@@ -1843,8 +2555,10 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
         "limit": ("交代结论的适用范围", "换一个场景还需要补充哪些证据？")}
     weights = []
     for s in chosen:
-        role = narrative_role(s["claim"])
+        role = "resource" if "pilot_payment" in s.get("cost_topics",[]) else narrative_role(s["claim"])
         s["narrative_role"] = role
+        if constraints.get("template"):
+            s["outline_template"]=True
         if board and not authored and any(narrative_role(c["claim"]).startswith("resource") for c in chosen):
             s["decision_brief"] = True
         why, question = prompts[role]
@@ -1858,18 +2572,52 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
             why, question = "指出推广时需要再核实的条件", "换到其他场景，哪些条件可能改变结论？"
         if review and role == "method" and not re.search(r"分配|分组|assign|randomi[sz]", s["claim"], re.I):
             why, question = "核对测量与比较条件", "测量条件是否可能影响比较？"
+            if briefing.PAIR.search(s["claim"]):
+                why, question = "说明配对单位和参照条件", "哪些观测彼此配对，与什么基准比较？"
+        if role=="context" and _RESEARCH_QUESTION.search(s["claim"]):
+            why,question="界定要检验的研究问题","用哪个指标和参照条件回答这个问题？"
+        if role=="conclusion":
+            why,question,_=briefing.conclusion_prompt(s["claim"])
         if (defense or review) and role == "result":
             why, question = "判断证据对结论的支持程度", "估计有多精确，还有哪些解释无法排除？"
         if not authored and (defense or review or specialist) and role not in ("resource","resource_gap"):
             s["discussion"] = question if role=="progress" else _discussion(s["claim"], role)
             if role == "method" and re.search(r"calibrat|校准", s["claim"], re.I):
-                why, question = "说明仪器采用的校准基准", "基准误差会怎样影响两组比较？"
+                why,question="核对实际校准记录",briefing.calibration_question(s["claim"])
+                s["discussion"]=question
             if role == "contribution" and re.search(r"estimator|估计量", s["claim"], re.I):
                 question = "哪些采样条件下需要这种估计量，应与哪种方法比较？"
         if role=="decision" and not specialist:
             why, question = "区分建议与已有证据，明确待决定的事项", "已有证据能否支持这一步，实施还缺哪些条件？"
+        if role=="result" and _SIDE_RESULT.search(s["claim"]):
+            why,question="与主要结局分开解释补充分析","该分析涉及哪个子集，哪些结论不能外推？"
+            s["discussion"]=question
+        if prior(s["claim"]):
+            why, question = "区分文献观察与本研究结果", "文献中的样本和条件与本研究有何差异？"
+        if s.get("pilot_comparison"):
+            why,question="区分早期试点与主要研究的比较条件","试点比较了哪些人群或时段，两项研究可以直接比较吗？"
+            s["discussion"]=question
+        elif role=="decision" and briefing.FUTURE.search(s["claim"]):
+            why,question="交代后续计划和执行条件","下一步准备做什么，开始前还要复核什么？"
+            s["discussion"]=question
+        elif role=="resource" and "pilot_payment" in s.get("cost_topics",[]):
+            why,question="交代试点实际支出及适用范围","试点实际支付了什么，能否代表正式预算？"
+        elif role=="resource" and "schedule" in s.get("cost_topics",[]):
+            why,question="说明预计实施周期与人力需求","预计需要多长时间，人员投入如何计算？"
+        elif role=="resource" and "budget" in s.get("cost_topics",[]):
+            why,question="交代预算覆盖的项目与期间","哪些是预算，哪些已经支付？"
+        if not authored and not prior(s["claim"]) and not _SIDE_RESULT.search(s["claim"]):
+            focused=briefing.audience_question(role,s["claim"],board,review)
+            if focused:
+                question=s["discussion"]=focused
+                s["audience_prompt"]=True
+                if board and role=="resource" and "schedule" in s.get("cost_topics",[]):
+                    why="交代部署周期及估算依据"
         s.setdefault("why", why)
         s.setdefault("question", question)
+        s["why"]=s["why"].rstrip().rstrip("。")
+        if s.get("authored_question"):
+            s["discussion"]=s["question"]
         s["notes"] = f"面向{audience}，本页要{s['why']}。预计提问：{s['question']}" + (
             "\n" + s["notes"] if s.get("notes") else "")
         highlight = ("contribution" if defense and any(narrative_role(r["claim"]) == "contribution" for r in chosen)
@@ -1887,7 +2635,12 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
         raise InputIssue("constraint_conflict", str(exc)) from exc
     for s in chosen:
         _anchor(s, materials)
+        if not authored:
+            briefing.direct_primary(s,source_claims.values(),prior,_SIDE_RESULT,_anchor,materials,_citation)
+    if review and not authored:
+        briefing.review_bridges(chosen,prior,_SIDE_RESULT,_RESEARCH_QUESTION,_citation)
     main_quotes = {" ".join(s["evidence"]["quote"].split()) for s in chosen}
+    main_quotes.update(" ".join(s["note_evidence"]["quote"].split()) for s in chosen if s.get("note_evidence"))
     reserve = (authored or {}).get("qa_backup") or [
         row for key, row in source_claims.items() if key not in main_quotes]
     if not reserve:
@@ -1901,7 +2654,7 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
         elif re.search(r"次要|探索性|secondary|exploratory", s["claim"], re.I):
             question = "次要结局或探索性分析报告了什么？"
         elif re.search(r"校准|calibrat", s["claim"], re.I):
-            question = "研究采用了什么校准基准？"
+            question = briefing.calibration_question(s["claim"])
         elif re.search(r"主要结局|主要指标|primary outcome", s["claim"], re.I):
             question = "研究如何定义主要结局？"
         elif _priority(s["claim"]) == 3:
@@ -1912,28 +2665,62 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
             question = "研究要检验的问题是什么？"
         elif _PROGRESS.search(s["claim"]):
             question = "试点已经完成了哪些环节？"
+        if re.search(r"剔除|排除(?:标准|条件|的|了)|被排除|excluded|excluded from",s["claim"],re.I):
+            question="哪些记录未被纳入，依据是什么？"
+        if re.search(r"(?:相同|同一|共用).{0,20}(?:条件|基线|设备|掩膜|仪器|时钟|模型)|same (?:mask|equipment|clock|baseline)|single clock",s["claim"],re.I):
+            question="哪些条件在两种方法中保持一致？"
+        if re.search(r"按(?:周|月|天|天数|批次)交替|随机分配|alternat(?:ing|ed)|assigned to",s["claim"],re.I):
+            question="如何安排对照和测量？"
+        if re.search(r"测量误差|measurement error",s["claim"],re.I):
+            question="测量误差有多大？"
+        question=briefing.backup_prompt(s["claim"],question)
         row = {"question": s.get("question") or question,
                "claim": s["claim"], "evidence": dict(s.get("evidence") or {}),
                **({"scope": s["scope"]} if s.get("scope") else {})}
         _anchor(row, materials)
+        if _SIDE_RESULT.search(row["claim"]) and not row.get("scope"):
+            row["scope"]="补充分析仅适用于引文所述条件，不能替代主要终点。"
+            if re.search(r"未(?:做|进行)?校正|未调整|unadjusted|not adjusted",row["claim"],re.I):
+                row["scope"]+="答问时说明原文中未作校正的限制。"
+        if row["claim"] in pilot:
+            row["scope"]="既往试点背景，不能据此推断正式研究的结果或预算。"
+            row["question"]="早期试点记录了哪些情况，适用范围有何不同？"
+        elif prior(row["claim"]):
+            row["scope"]="既往文献，不能当作本研究结果。"
+            row["question"]="相关文献报告了什么，适用条件有何不同？"
         # Link to the relevant discussion, without treating the backup as proof of that slide.
-        if chosen and row["evidence"]["checked"] and not authored:
+        if chosen and row["evidence"]["checked"] and not authored and not prior(row["claim"]):
             _discussion_link(row, chosen)
-        if not authored and _talk_role(row["claim"])=="limit":
+        if not authored and not prior(row["claim"]) and narrative_role(row["claim"])=="limit":
             for target in chosen:
                 if (target["narrative_role"]=="result" and row["evidence"].get("checked") and
                     target["evidence"]["locator"].split(":")[0]==row["evidence"]["locator"].split(":")[0]):
                     target["notes"]+=f"\n同一来源另有限定条件，核实适用范围后再外推。备答 {len(backup)+1} · {row['claim']} {_citation(row['evidence'])}"
         if row.get("related_slide"):
-            chosen[row["related_slide"]-1]["notes"] += f"\n备答 {len(backup)+1} · {row['question']} {_citation(row['evidence'])}"
+            target=chosen[row["related_slide"]-1]
+            target["notes"] += f"\n备答 {len(backup)+1} · {row['question']} {_citation(row['evidence'])}"
+            if row["evidence"]["checked"] and (not target.get("backup_answer") or board or review) and len(row["evidence"]["quote"])<=200:
+                answer = row["evidence"]["quote"]
+                scope = ("探索性结果，不能替代主要结局。" if _SIDE_RESULT.search(answer) else
+                         "既往文献，不能当作本研究结果。" if _priority(answer)==3 else
+                         "此处是研究问题，不能当作实测结果。" if _RESEARCH_QUESTION.search(answer) else "")
+                target.setdefault("backup_answer",dict(index=len(backup)+1, quote=answer,scope=scope,
+                                                        locator=row["evidence"]["locator"]))
+                target["notes"] += f"\n答问依据（主讲不计时） · {answer} {scope}"
         backup.append(row)
+    if not authored:
+        briefing.answer_routes(chosen,backup,board,review,_citation,prior,_SIDE_RESULT,_topic_overlap)
+    goal=briefing.speaking_points(chosen,pacing,board=board,lab=lab,defense=defense,review=review,
+                                  prior=prior,side=_SIDE_RESULT,citation=_citation,estimate=estimate)
     if not pacing["fits"]:
-        short_script(chosen,backup,pacing,_talk_role,_RESEARCH_QUESTION,_citation)
+        short_script(chosen,[r for r in backup if not prior(r["claim"])],pacing,_talk_role,_RESEARCH_QUESTION,_citation)
     for current,following in zip(chosen,chosen[1:]):
-        current["notes"]+="\n转场：接下来"+following["why"].rstrip("。")+"。"
+        if not current.get("authored_notes"):
+            current["notes"]+="\n转场：接下来"+following["why"].rstrip("。")+"。"
     if "short_rehearsal" in constraints:
         recheck_short(chosen,pacing,constraints["short_rehearsal"])
-    return {"slides": chosen, "audience": audience, "duration_min": total / 100,
+    return {"slides": chosen, "brief_coverage":coverage, "talk_goal":goal, "audience": audience, "duration_min": total / 100,
+            "excluded_reference_blocks": sorted(excluded), "excluded_layout_blocks":sorted(furniture),
             "talk_minutes": budget / 100, "qa_minutes": reserved / 100,
             "qa_window": {"start_min": budget / 100, "end_min": total / 100} if reserved else None,
             "slide_budget": count, "qa_backup": backup, "pacing": pacing}
