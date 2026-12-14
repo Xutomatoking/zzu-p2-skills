@@ -9,6 +9,8 @@ description: 在需要按听众、演讲时长和页数预算安排学术汇报�
 
 **入口文件** [`p8-academic-outline/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p8-academic-outline/SKILL.md)
 
+先写出指定听众要做的决定或最可能问的问题。按主讲与问答时长排页。逐页回到原文确认数据来自本研究，尤其核查文末参考文献、附录及既往研究。打开最终 PDF 检查每个主张、讲者备注和备答依据是否在同一证据范围内。
+
 从 `case.constraints` 读取 `audience`、`duration_min` 和 `slide_count`。按听众的决定或技术问题选择主线。主报告的每一页用一句主张、一条逐字引文、讲解目的和预计问题说明为什么值得占用时间。备答内容单列，主讲分钟数仅分配给正文。
 
 可直接运行默认规则，也可用 `--cim plan.json` 指定主线顺序。输入 `slides` 数组的条目包含 `claim`、`evidence.quote`，可附 `why`、`question`、`bullets` 和补充 `notes`。在 `qa_backup` 中提供 `question`、`claim` 和 `evidence.quote`。默认规则从材料中选取不同论证角色，给专业听众的测量方法或一般听众的主要结果分配更多时间。
@@ -23,7 +25,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 在 `outline.json` 中可核验主讲页的分钟数和备答的原文位置。遇到既往文献、主要结局和探索性结果并列时，逐项核对人群、比较对象和置信区间。规则按关键词粗分角色，有歧义时用 `--cim` 明确取舍。
 
-提供 `constraints.template` 时保留母版和画布，移除样页，使用空白版式。`template_report.json` 逐页记录可编辑正文、备注定位和 PDF 文本检查。矢量预览不模拟母版背景。
+提供 `constraints.template` 时保留母版和画布，移除样页，使用空白版式。`template_report.json` 逐页记录可编辑正文、备注定位和 PDF 文本检查。使用模板时优先从最终 PPTX 经 PowerPoint 或 LibreOffice 导出，检查 template_report.json 的 render.fidelity。若为 limited_preview，简化预览无法保证母版一致，保留 partial。
 
 遇到零结果时，主讲保留原文对差异、显著性和适用人群的限定。图号和对应主张一同引用。排练时可直接使用 `outline.md`，正文后的主讲提示与独立备答列出问题、答复和材料定位。
 
@@ -86,3 +88,19 @@ python src/pacing.py /app/output/outline.json
 PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF 提取区域中位图有效分辨率低于 72 DPI 时，保留待复核稿，检查 no_matching_source_graphic、unit_conflict 和 low_resolution_source。72 DPI 是内部提示线，不代表出版质量标准。source_images 的 pixels、bbox 和 effective_dpi 分别记录源像素、原文显示框与有效分辨率，输出栅格化 DPI 不能替代源分辨率。纯文本材料仅作引文的图号不强制配图，可在指定幻灯片设置 require_figure 为 true。
 
 检查主讲及备答引文前后的否定、时段、亚组和初步结论。对可定位的截断引文恢复原句，再重新核对排练时长。
+
+主讲与备答选句前按材料分别识别独立的 References、参考文献等书目标题，过滤其后的文献条目，到附录或补充材料标题后恢复。查 outline.json 的 excluded_reference_blocks 核对排除范围。若书目和正文混排、标题未独立成段，须人工回到原页核实。引用前人研究时使用正文实际讨论该研究的段落。答问时先查讲者备注里的“答问依据”和引文定位，展开未入选的材料可查 qa_backup。探索性结果不得替代主要终点。
+
+## 讲稿与答问复核
+
+外审自动编排把主结果放在前面，再说明研究问题、比较条件、适用范围和结论。依据相同来源的已选页面，首屏可附研究问题，末页讲稿可回指适用范围。检查 opening_context 和 scope_reference，确认同一文档没有混入另一项研究。conclusion 表示作者对证据的解读，未证实优效不能据此认定等效。
+
+手写逐页计划保留讲稿与预计问题，仍记录原文定位和用时。请检查自填讲稿中的判断是否有据，逐页答问卡将讲稿用于提示，证据字段只核验原文。
+
+从 `outline.md` 的逐页答问卡核实原句和出处，在幻灯片备注中查看讲述提示。若任务明确要求对比主要结果与探索性分析，请逐页标清作用范围。若只要求主讲主要结果，补充分析可放入备答。讲稿估算不包含现场讨论，不能当作实测。输入逐页排练记录后，再按主讲与问答时段核对超时页。
+
+## 多份材料的汇报检查
+
+把先导试点、正式研究、费用和部署测算分别列入 `case.json` 的 `materials`，保留来源标题。需要正面对比时，在任务中写明主讲要比较的两项研究及其指标。分别核对比较对象、测量时段、差异和区间。不要根据试点金额推算正式支出。预算、已支付金额、实施周期和人员工时应分开解释。
+
+管理决策的对比或预算加部署任务、专业组会要求的下一步计划，可查 `outline.json` 中的 `brief_coverage.locators` 和 `unresolved`。缺金额或时间时先核对原文。组会请检查方法是否已经执行，进度、下一步与未完成事项是否分别表述。遇到同名研究、材料没有明确标识、听众要求冲突或页数过少时，先人工核对归属，再用逐页计划补充取舍。自动匹配只识别部分常用表述。

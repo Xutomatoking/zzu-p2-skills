@@ -9,30 +9,131 @@ from .reliability import InputIssue
 ACTS = ("question", "method", "result", "conclusion")
 
 
-def text_route(materials):
-    """Read explicitly typed arrows, keeping the original sentence for every link."""
-    model = cim.empty()
-    labels, edges = {}, []
+def _passage_links(line, known=()):
+    """Only accept complete, directional assertions. No adjacency inference."""
+    typed = re.fullmatch(r"(物料|信号|回流|material|signal|return)\s*[:：]\s*(.+)",line,re.I)
+    pattern = (r"→|->|←|<-|⇒|↔|发送信号|传输信号|信号(?:传送|发送|传输|送)(?:至|到|给)|流向|回流至|流入|汇入|"
+               r"flows? from|returns? from|sends? (?:a |its )?signals? to")
+    if not typed and not re.search(pattern,line,re.I):
+        return []
+    if re.search(r"←|<-|⇒|↔|不连接|断开|禁止|未连接|未向|不向|不会向|没有向|并未|未曾|不应|不能|可能|拟向|是否|不流|未流|不得|并非|(?:未|不|没有|拟|可)(?:将|把|回流|汇入)|\b(?:no|not|disconnected|may|might|could|if|never|unless)\b",line,re.I):
+        raise InputIssue("constraint_conflict","连接含否定、推测或反向符号，请复核原句："+line[:100])
+    if typed:
+        names = [s.strip() for s in re.split(r"→|->",typed[2])]
+        kind = "signal" if typed[1].lower() in ("信号","signal") else "flows_to"
+        back = typed[1].lower() in ("回流","return")
+        if len(names)<2 or (back and len(names)!=2):
+            raise InputIssue("constraint_conflict","回流须单列，连接需包含源、箭头和目标。")
+        return [(u,v,kind,back) for u,v in zip(names,names[1:])]
+    substance = r"(?:水|水流|物料|液体|气体|样品|流体)"
+    merge = re.fullmatch(substance+r"(?:从|由)(.+?)(?:分别|共同)?汇入(.+)",line)
+    if merge:
+        group = merge[1].strip()
+        # Resolve conjunctions against already named devices. A name such as
+        # 饱和器 is not a list. Ambiguous splits must not invent equipment.
+        if group in known:
+            starts = [group]
+        else:
+            splits = [(group[:m.start()].strip(),group[m.end():].strip())
+                      for m in re.finditer("[和与]",group)]
+            choices = [parts for parts in splits if all(s in known for s in parts)]
+            if len(choices)>1 or (splits and not choices and "、" not in group):
+                raise InputIssue("constraint_conflict","汇流的上游设备名称不唯一，请核对原句："+line[:100])
+            starts = choices[0] if choices else [s.strip() for s in group.split("、")]
+        return [(s,merge[2].strip(),"flows_to",False) for s in starts]
+    returning = re.fullmatch(r"(.+?)(?:中的|内的)"+substance+r"回流至(.+)",line)
+    if returning:
+        return [(returning[1].strip(),returning[2].strip(),"flows_to",True)]
+    match = re.fullmatch(substance+r"(?:从|由)(.+?)(分别)?(流向|流入|回流至)(.+)",line)
+    if match:
+        dests = re.split(r"[、与和]",match[4]) if match[2] else [match[4]]
+        return [(match[1].strip(),v.strip(),"flows_to",match[3]=="回流至") for v in dests]
+    match = re.fullmatch(r"(?:water|material|liquid|gas|fluid|sample)\s+(flows?|returns?) from (.+?) (?:to|into) (.+)",line,re.I)
+    if match:
+        starts = re.split(r"\s+and\s+",match[2],flags=re.I)
+        ends = re.split(r"\s+and\s+",match[3],flags=re.I)
+        if len(starts)>1 and (len(ends)>1 or any(s not in known for s in starts)):
+            raise InputIssue("constraint_conflict","汇流与分支必须分别给出已确认的连接："+line[:100])
+        return [(s.strip(),d.strip(),"flows_to",match[1].lower().startswith("return")) for s in starts for d in ends]
+    match = (re.fullmatch(r"(.+?)向(.+?)(?:发送|传输)信号",line)
+             or re.fullmatch(r"(.+?)(?:将|把)信号(?:传送|发送|传输|送)(?:至|到|给)(.+)",line)
+             or re.fullmatch(r"(.+?) sends? (?:a |its )?signals? to (.+)",line,re.I))
+    if match:
+        return [(match[1].strip(),match[2].strip(),"signal",False)]
+    raise InputIssue("constraint_conflict","未定位完整流向与类型，请逐句核对："+line[:100])
+
+
+def _route_sentences(materials):
     for source in materials["sources"]:
+        if source["kind"] not in ("text", "pdf", "docx", "xml"):
+            continue
         for block in source["blocks"]:
-            for line in re.split(r"[\n;；。]", block["text"]):
-                line = line.strip()
-                match = re.fullmatch(r"(物料|信号|material|signal)\s*[:：]\s*(.+)", line, re.I)
-                if not match:
-                    if re.search(r"→|->|←|<-|⇒", line):
-                        raise InputIssue("constraint_conflict", "箭头需逐条注明物料或信号。")
+            # Device identifiers frequently end in digits (e.g. P-02.). A
+            # decimal point is followed by a digit, not a sentence boundary.
+            for line in re.split(r"[\n;；。]|\.(?=\s|$)", block["text"]):
+                if line.strip():
+                    yield line.strip(), block["locator"]
+
+
+def _supplement_route(model, materials):
+    """Keep row identities and order. Only add independently documented links."""
+    devices = {e.get("device_id", e["label"]): e for e in model["entities"]}
+    edges = model["relations"]
+    for line, locator in _route_sentences(materials):
+        try:
+            links = _passage_links(line, devices)
+        except InputIssue as issue:
+            model["meta"].setdefault("route_conflicts", []).append(dict(
+                item="route", reason=str(issue), source=evidence.find(line, materials, prefer=locator, min_len=1)))
+            continue
+        if not links:
+            continue
+        anchor = evidence.find(line, materials, prefer=locator, min_len=1)
+        # Treat a chain or split as one assertion. Never keep just its valid prefix.
+        count = len(edges)
+        for start, end, kind, back in links:
+            if start not in devices or end not in devices:
+                reason = "补充连接的端点无法与设备表唯一对应"
+                break
+            src, dst = devices[start], devices[end]
+            existing = [r for r in edges if r["src"] == src["id"] and r["dst"] == dst["id"]]
+            if existing:
+                if any(r["type"] == kind and bool(r.get("feedback")) == back for r in existing):
                     continue
-                if re.search(r"←|<-|⇒|↔|不连接|断开|禁止|未连接|\b(?:no|not|disconnected)\b", match[2], re.I):
-                    raise InputIssue("constraint_conflict", "确认否定描述和连接方向。")
-                names = [s.strip() for s in re.split(r"→|->", match[2])]
-                if len(names) < 2 or any(not name or len(name) > 64 for name in names):
-                    raise InputIssue("constraint_conflict", "连接需要完整的源、箭头和目标。")
-                anchor = evidence.find(line, materials, prefer=block["locator"], min_len=1)
-                kind = "signal" if match[1].lower() in ("信号", "signal") else "flows_to"
-                for name in names:
-                    labels.setdefault(name, anchor)
-                for start, end in zip(names, names[1:]):
-                    edges.append((start, end, kind, anchor))
+                reason = "补充连接的流类型或回流标记与已有连接冲突"
+                break
+            if (src["order"] == dst["order"] or (src["order"] > dst["order"]) != back
+                    or src.get("downstream_status") == "terminal"
+                    or (not back and src.get("phase_id", 0) > dst.get("phase_id", 0))):
+                reason = "补充连接与步骤方向、阶段或终点声明冲突"
+                break
+            edge = dict(id=f"R{len(edges)+1}", src=src["id"], dst=dst["id"], type=kind, evidence=anchor)
+            if back:
+                edge["feedback"] = True
+            edges.append(edge)
+        else:
+            continue
+        del edges[count:]
+        model["meta"].setdefault("route_conflicts", []).append(dict(
+            item="route", reason=reason, source=anchor))
+
+
+def text_route(materials):
+    """Retain the actual sentence even when arrow notation and prose coexist."""
+    model = cim.empty()
+    labels, edges, returns = {}, [], []
+    for line, locator in _route_sentences(materials):
+        links = _passage_links(line, labels)
+        if not links:
+            continue
+        anchor = evidence.find(line, materials, prefer=locator, min_len=1)
+        for start,end,kind,back in links:
+            for name in (start,end):
+                if (not name or len(name)>64 or
+                        re.search(r"[?？、，,]|→|->|从.+至|流向|流入|回流至|\b(?:and|or|to|from)\b",name,re.I)):
+                    raise InputIssue("constraint_conflict","端点不明确，请逐项列出连接："+line[:100])
+                labels.setdefault(name,anchor)
+            (returns if back else edges).append((start,end,kind,anchor))
     if not edges:
         raise InputIssue("missing_input:route", "提供带前驱的表格，或逐条标明物料和信号的有向连接。")
     # The drawing order is derived, not an experimental step number quoted from the paper.
@@ -49,6 +150,11 @@ def text_route(materials):
                                           order=idx, source=labels[name]))
     for idx, (start, end, kind, anchor) in enumerate(edges, 1):
         model["relations"].append(dict(id=f"R{idx}", src=ids[start], dst=ids[end], type=kind, evidence=anchor))
+    for start,end,kind,anchor in returns:
+        if any(r["src"]==ids[start] and r["dst"]==ids[end] for r in model["relations"]):
+            raise InputIssue("constraint_conflict","回流与已列连接重复。")
+        model["relations"].append(dict(id=f"R{len(model['relations'])+1}",src=ids[start],dst=ids[end],
+                                       type=kind,feedback=True,evidence=anchor))
     model["meta"]["derived_order"] = True
     if not step_sequence(model)["continuous"]:
         raise InputIssue("constraint_conflict", "检查重复或未连通的有向连接。")
@@ -269,6 +375,7 @@ def extract(materials, profile):
                 raise InputIssue("constraint_conflict","同一阶段号对应不同名称，需核对来源。")
         if phases and any("phase_id" not in e for e in by_id.values()):
             raise InputIssue("constraint_conflict","多表阶段信息不完整。")
+        _supplement_route(model, materials)
         used=set()
         for edge in model["relations"]:
             if phases and not edge.get("feedback") and by_id[edge["src"]]["phase_id"]>by_id[edge["dst"]]["phase_id"]:
@@ -286,7 +393,7 @@ def extract(materials, profile):
 
 
 def comparison_issues(model, materials=None):
-    """Check explicit two-arm directional claims. Never infer the preferred arm."""
+    """Check explicit directional claims and extrema without guessing a comparison arm."""
     arms = [e for e in model["entities"] if e["kind"] == "method"]
     results = [e for e in model["entities"] if e["kind"] == "result"]
     if materials and _prose_material(materials):
@@ -347,7 +454,7 @@ def comparison_issues(model, materials=None):
                         return []
             return [dict(item=claim["id"],reason=reason,claim=claim["label"],source=claim["source"],
                          readings=list(readings.values()))]
-    if len(arms) != 2 or len(results) != 1 or not readings:
+    if len(arms) < 2 or len(results) != 1 or not readings:
         return []
     result = results[0]
     label = result["label"]
@@ -359,8 +466,6 @@ def comparison_issues(model, materials=None):
     named = [e for e in arms if re.match(re.escape(e["label"]) + r"(?![A-Za-z0-9_])", label, re.I)]
     if len(named) == 1 and not (lower and higher) and not re.search(r"\b(not|no|never)\b|不|未", label, re.I):
         a = named[0]["id"]
-        other = next(e for e in arms if e["id"] != a)
-        b = other["id"]
         def context(key):
             return ([Decimal(n["value"]) for n in model["numerics"] if n["entity"] == key
                      and n["unit"] == "min" and n.get("role") != "reading"],
@@ -370,8 +475,12 @@ def comparison_issues(model, materials=None):
         chinese = re.search(r"比(.+?)(?:更|较)[冷热高低长短大小]", label)
         target = counterpart or chinese
         scope = context(result["id"])
-        if target and target[1].strip().casefold() != other["label"].casefold():
-            reason = "comparison_wrong_arm"
+        # With three or more branches only an explicit comparator identifies the pair.
+        candidates = [e["id"] for e in arms if e["id"] != a and
+                      (not target or e["label"].casefold() == target[1].strip().casefold())]
+        b = candidates[0] if len(candidates) == 1 else None
+        if b is None:
+            reason = "comparison_wrong_arm" if target and not candidates else "comparison_unresolved"
         elif context(a) != context(b) or any(v and v != ref for v,ref in zip(scope,context(a))):
             reason = "comparison_context_mismatch"
         elif a in readings and b in readings:
@@ -497,7 +606,9 @@ def _prose_quantity(number, labels, materials):
     anchor = number.get("source")
     if not _quoted_labels([labels.get(number.get("entity"))], anchor, materials):
         return False
-    measures = r"(?<![A-Za-z0-9_,.+−-])(" + numeral + r")\s*" + re.escape(unit) + r"(?![A-Za-z0-9])"
+    # A cited unit must not end inside a quotient, product or exponent (mm/s, N·m, cm²).
+    unit_end = r"(?![A-Za-z0-9²³⁰¹⁴-⁹⁺⁻]|[ \t]*[/／⁄∕·⋅*^])"
+    measures = r"(?<![A-Za-z0-9_,.+−-])(" + numeral + r")\s*" + re.escape(unit) + unit_end
     label_patterns = {key: r"(?<![A-Za-z0-9])" + re.escape(text) + r"(?![A-Za-z0-9])"
                       for key, text in labels.items() if text}
     branches = "|".join(label_patterns.values())
@@ -562,11 +673,15 @@ def source_check(model, materials, profile):
         return {"source_rows_match": matched, "comparison_issues": issues}, issues
     pending = reference.get("meta",{}).get("missing_parameters",[])
     unknown = reference.get("meta",{}).get("unknown_downstream",[])
-    if pending or model.get("meta",{}).get("missing_parameters") or unknown:
-        issues = [{"item":entry["entity"],"reason":"unknown_downstream"} for entry in unknown]
+    conflicts = reference.get("meta", {}).get("route_conflicts", [])
+    if pending or model.get("meta",{}).get("missing_parameters") or unknown or conflicts:
+        issues = [{"item":entry["entity"],"reason":"unknown_downstream"} for entry in unknown] + conflicts
+        if not matched:
+            issues.append({"item":"sequence","reason":"steps or links differ from source rows"})
         if pending or model.get("meta",{}).get("missing_parameters"):
             issues.append({"item":"parameter","reason":"missing or invalid value or unit"})
-        return {"source_rows_match":matched,"missing_parameters":pending,"unknown_downstream":unknown},issues
+        return {"source_rows_match":matched,"missing_parameters":pending,"unknown_downstream":unknown,
+                "route_conflicts":conflicts},issues
     return {"source_rows_match": matched}, ([] if matched else [
         {"item": profile["layout"]["grammar"], "reason": "steps or links differ from source rows"}])
 
@@ -643,6 +758,64 @@ def validate(model, grammar):
     return problems
 
 
+def _segment_hits_box(a, b, box):
+    """Clip a possibly diagonal route segment against the padded label box."""
+    lo, hi = 0., 1.
+    for p, q, low, high in zip(a, b, box[:2], box[2:]):
+        if p == q:
+            if not low <= p <= high:
+                return False
+            continue
+        x, y = sorted(((low-p)/(q-p), (high-p)/(q-p)))
+        lo, hi = max(lo, x), min(hi, y)
+        if lo > hi:
+            return False
+    return True
+
+
+def _wire_labels(edges, links, nodes, bounds):
+    """Place port tags on the actual strokes without covering nearby connectors."""
+    def overlap(a,b):
+        return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+    def positions(edge):
+        key = edge["cim"]
+        # These dimensions match scene._edge_items, plus clearance for the stroke.
+        hw, hh = (6 + 5*len(key))/2 + 1.5, 7
+        segments = list(zip(edge["pts"],edge["pts"][1:]))
+        segments.sort(key=lambda pair: -abs(pair[0][0]-pair[1][0]))
+        for a,b in segments:
+            for i in (0,-1,1,-2,2,-3,3,-4,4,-5,5,-6,6,-7,7,-8,8):
+                t = .5 + .05*i
+                x,y = (u+(v-u)*t for u,v in zip(a,b))
+                box = (x-hw,y-hh,x+hw,y+hh)
+                if (box[0]<bounds[0] or box[2]>bounds[2] or box[1]<bounds[1]-.01 or box[3]>bounds[3]+.01
+                        or any(overlap(box,other) for other in occupied)):
+                    continue
+                if any(_segment_hits_box(u,v,box) for owner,u,v in strokes if owner!=key):
+                    continue
+                yield (key,x,y), box
+
+    occupied = [n["box"] for n in nodes.values()]
+    strokes = []
+    for edge in edges:
+        x,y = edge["pts"][-1]
+        occupied.append((x-5.5,y-5.5,x+5.5,y+5.5))
+        strokes.extend((edge["cim"],a,b) for a,b in zip(edge["pts"],edge["pts"][1:]))
+    missing = []
+    for edge in edges:
+        if not links[edge["cim"]].get("from_port"):
+            continue
+        placement = next(positions(edge), None)
+        if placement:
+            edge["wire"],box = placement
+            occupied.append(box)
+        else:
+            # Keep both port labels; withhold an illegible tag and fail panel fit.
+            missing.append(edge["cim"])
+    return missing
+
+
 def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, rank_override=None):
     x0, y0, x1, y1 = rect
     route = profile["layout"]["grammar"] == "sequence"
@@ -678,6 +851,16 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         groups.setdefault(ranks[e["id"]], []).append(e["id"])
     for group in groups.values():
         group.sort(key=lambda eid: eid not in upper_ids)
+    # Prose has no fixed vertical order. Keep parallel branches close to their
+    # predecessors so a later merge need not cut across a separate signal.
+    if route and model.get("meta", {}).get("derived_order") and not upper_ids:
+        for rank in range(1, columns):
+            rows = {eid:i for i,eid in enumerate(groups[rank-1])}
+            def center(eid):
+                incoming = [rows[r["src"]] for r in relations
+                            if r["dst"] == eid and r["src"] in rows and not r.get("feedback")]
+                return sum(incoming)/len(incoming) if incoming else len(rows)
+            groups[rank].sort(key=center)
     jumps = {}
     lane_counts = {-1: 0, 1: 0}
     channels = {}
@@ -698,7 +881,9 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         lane_counts[side] += 1
         channels.setdefault((start, "out"), []).append(r["id"])
         channels.setdefault((end, "in"), []).append(r["id"])
-    upper, lower = [7 * lane_counts[side] + (3 if lane_counts[side] else 0) for side in (-1, 1)]
+    wired = route and any(r.get("from_port") for r in relations)
+    pitch, inset = (15, 7) if wired else (7, 3)
+    upper, lower = [pitch * lane_counts[side] + (inset if lane_counts[side] else 0) for side in (-1, 1)]
     if route and any(r.get("feedback") for r in relations):
         x0 += 10
         x1 -= 10
@@ -706,11 +891,20 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         a["kind"]=="row_procedure" for a in model.get("abstract_notes",[])))
     if compact:
         upper += 9
-    wired = route and any(r.get("from_port") for r in relations)
     gap = (44 if wired else 18) if route else (9 if columns >= 5 else 15 if compact or columns == 4 else 25)
+    if wired and columns > 1 and any(len(group)>1 for group in groups.values()):
+        # Extra space for badge placement on steep fan-in and fan-out lines.
+        gap = max(gap,min(58,(x1-x0-74*columns)/(columns-1)))
     width = (x1 - x0 - gap * (columns - 1)) / max(1, columns)
     if width <= 12:
         raise InputIssue("constraint_conflict", "指定画布无法容纳全部步骤。")
+    widths = [width] * columns
+    # Give the middle column room for label + reading and a second line
+    # of procedure / time / condition, retaining one source ID per field.
+    table = compact and columns == 3 and len(groups.get(1, [])) >= 4
+    if table:
+        transfer = min(width * .2, max(0, width - 60))
+        widths = [width-transfer, width+2*transfer, width-transfer]
     typ = profile["type"]
     nodes = {}
     needed = 0
@@ -745,26 +939,49 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                 quantities.setdefault(note["entity"],[]).append((note["id"],"Scope  "+note["label"]))
             if note["kind"] in ("scope", "row_condition"):
                 quantities.setdefault(note["entity"], []).append((note["id"], note["label"]))
+    readings = {n["id"] for n in model.get("numerics", []) if n.get("role") == "reading"}
     for rank in range(columns):
+        width = widths[rank]
         group = [e for e in entities if ranks[e["id"]] == rank]
-        group.sort(key=lambda e: e["id"] not in upper_ids)
-        plans = [engine.fit(e["label"], typ["entity"] * size_scale, width - (4 if not route and columns>=5 else 12), y1 - y0,
+        group.sort(key=lambda e: groups[rank].index(e["id"]))
+        label_size = max(6 if table else 0, typ["entity"] * size_scale)
+        plans = [engine.fit(e["label"], label_size, width - (4 if not route and columns>=5 else 12), y1 - y0,
                             min_pt=typ["min_pt"]) for e in group]
         measures = {}
-        for entity in group:
+        for entity, plan in zip(group, plans):
             lines = []
             for item_id, text in quantities.get(entity["id"], []):
-                detail = engine.fit(text, max(typ["note"], 6),
-                                    width - 10, y1 - y0, min_pt=typ["min_pt"])
+                note = max(typ["note"], 6)
+                detail = engine.fit(text, note, width - 10, y1 - y0, min_pt=typ["min_pt"])
+                if route and len(detail["lines"]) > 1:
+                    # Keep port identifiers and compound units such as L/min intact.
+                    single = engine.fit(text, note, width-10, engine.line_height(note), min_pt=typ["min_pt"])
+                    if not single["overflow"]:
+                        detail = single
+                    elif "  " in text:
+                        name, value = text.rsplit("  ", 1)
+                        if max(engine.width(s,note) for s in (name,value)) <= width-10:
+                            detail = dict(lines=[name,value], size=note, overflow=False)
                 lines.extend({"id": item_id, "s": s, "size": detail["size"],
                               "height": engine.line_height(detail["size"]),
                               "overflow": detail["overflow"]} for s in detail["lines"])
             # Pack short details side by side while retaining separate evidence IDs.
             if compact and rank == 1 and len(lines) >= 2 and len(lines)==len(quantities[entity["id"]]):
+                if table and len(plan["lines"]) == 1:
+                    reading = [s for s in lines if s["id"] in readings]
+                    if len(reading) == 1:
+                        value = reading[0]
+                        a = engine.width(plan["lines"][0], plan["size"])
+                        b = engine.width(value["s"], value["size"])
+                        if a + b + 7 <= width - 10:
+                            plan["label_offset"] = -(b + 7) / 2
+                            value.update(beside_label=True, x_offset=(a + 7) / 2, height=0)
                 packed = []
                 row = []
                 used = 0
                 for line in lines:
+                    if line.get("beside_label"):
+                        continue
                     span = engine.width(line["s"],line["size"])
                     if row and used + 5 + span > width - 10:
                         packed.append((row,used))
@@ -783,17 +1000,21 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         dense = compact and rank == 1
         padding = 3 if dense else 8
         if dense:
-            heights = [max(14, plan["height"] + 5) + sum(s["height"] for s in measures[e["id"]])
+            if table and len(group) >= 6:
+                padding = 2
+            heights = [max(10 if table else 14, plan["height"] + (3 if table else 5)) + sum(s["height"] for s in measures[e["id"]])
                        for e,plan in zip(group,plans)]
         elif compact:
             heights = [max(n, 8*(len(groups[1])+1)) for n in heights]
         total = sum(heights) + padding * max(0, len(group) - 1)
         needed = max(needed, total + upper + lower)
-        x, y = x0 + rank * (width + gap), (y0 + upper + y1 - lower - total) / 2
+        x, y = x0 + sum(widths[:rank]) + rank * gap, (y0 + upper + y1 - lower - total) / 2
         for e, plan, height in zip(group, plans, heights):
             eid = e["id"]
             nodes[eid] = {"id": "n_" + eid, "cim": eid, "kind": e["kind"], "label": e["label"],
-                          "heading": (("Node " if model.get("meta", {}).get("derived_order") else "ID " if parallel else "Step ") +
+                          "heading": (("Node " if model.get("meta", {}).get("derived_order") else
+                                      "Record " if parallel and e.get("device_id") else
+                                      "ID " if parallel else "Step ") +
                                       str(e["order"])) if route else
                                      f"{chr(65 + ACTS.index(e['kind']))}  {e['kind'].title()}",
                           "x": x, "y": y, "w": width, "h": height,
@@ -802,6 +1023,8 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                           "overflow": plan["overflow"] or any(s["overflow"] for s in measures[eid])}
             if dense:
                 del nodes[eid]["heading"]
+                if "label_offset" in plan:
+                    nodes[eid]["label_offset"] = plan["label_offset"]
             y += height + padding
     edges = layout.route_all(relations, nodes, ranks, profile)
     links = {r["id"]: r for r in relations}
@@ -829,7 +1052,7 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         ey = port(d, incoming[link["dst"]], "src", link)
         if e["cim"] in jumps:
             side, index = jumps[e["cim"]]
-            lane = y0 + 3 + 7 * index if side < 0 else y1 - 3 - 7 * index
+            lane = y0 + inset + pitch * index if side < 0 else y1 - inset - pitch * index
             out_slots = channels[ranks[link["src"]], "out"]
             in_slots = channels[ranks[link["dst"]], "in"]
             # Distinct vertical tracks in opposite halves of each column gap.
@@ -848,12 +1071,13 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
             pts = [(sx, sy), (ex, ey)]
         else:
             continue
-        if route and link.get("from_port"):
-            # Mark the longest span, keeping the terminating arrow visible.
-            a,b = max(zip(pts,pts[1:]),key=lambda pair: abs(pair[0][0]-pair[1][0]))
-            e["wire"] = (link["id"],(a[0]+b[0])/2,(a[1]+b[1])/2)
         e["pts"] = [[round(x, 2), round(y, 2)] for x, y in pts]
+    overflow = {"height": max(0, needed - (y1 - y0))}
+    if wired:
+        missing = _wire_labels(edges, links, nodes, rect)
+        if missing:
+            overflow.update(width=1, unresolved_wire_labels=missing)
     return {"nodes": list(nodes.values()), "edges": edges, "bands": [],
-            "overflow": {"height": max(0, needed - (y1 - y0))}, "needed_height": needed}
+            "overflow": overflow, "needed_height": needed}
 
 

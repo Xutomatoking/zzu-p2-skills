@@ -18,7 +18,7 @@
 pip install python-pptx pymupdf pillow lxml
 ```
 
-字体：不打包字体；按宿主可用字体发现，`output/fonts.json` 记录实际使用。
+按宿主环境发现字体。带模板任务需要 Microsoft PowerPoint 或 LibreOffice 进行原生导出，见 `template_report.json` 中的 `render`。缺少可用的 Office 渲染器时，仅提供简化预览并标注部分交付。
 
 ## 快速开始
 
@@ -39,6 +39,9 @@ cat /app/output/selfcheck.md
 | `previews/slide-*.png` | 每页 150 dpi 预览 |
 | `contact-sheet.png` | 全部页面拼版，评审一眼看完整 deck |
 | `slide_evidence.json` | 每页 claim → quote → locator → figure |
+| `required_figures.json` | 指定原图表时记录请求编号、展示页和缺项 |
+| `paper_scope.json` | 记录识别出的样本、适用范围、主要比较区间在正文或备注中的位置，以及区间归属疑点 |
+| `pdf_figure_audit.json` | 使用 PDF 原图时核对裁剪范围、源图与 PPTX 像素、导出位置和外观 |
 | `speakers_notes.md` / `outline.md` | 讲稿 / 页序与分钟数 |
 | `selfcheck.json` / `.md` | 五块自检 |
 
@@ -63,6 +66,7 @@ schema/               result.json 的 JSON Schema
 
 ## 边界
 
-- 预览 PNG 由矢量页渲染，不是 PowerPoint 导出；渲染器在 `result.json` 里注明。
+- 预览 PNG 从交付的 PDF 逐页生成。没有指定模板时使用内置画布并直接绘制 PDF。
+- `constraints.required_figures` 接受图表编号数组。表格有文字层且行列清楚时可保留单元格定位并提取一行可编辑文本。图内读数、复杂表头与自动匹配的指标行请对照原文人工确认。
 - 模板只给母版时，继承尺寸与主题色，正文用自建文本框，并在 `uncertainty` 写明。
 - 不联网；不写 `--out` / `--work` 以外的路径。

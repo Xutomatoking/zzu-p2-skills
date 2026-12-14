@@ -93,11 +93,14 @@ class MappedFigures:
             item = self.assets[next(iter(hits))]
             if item:
                 slide["figure"] = dict(item,caption=claim,locator=ev["locator"])
-                slide["notes"] += f'\n原图 {item["reference"]} · {item["source"]}\nSHA-256 {item["sha256"]}'
+                en = slide.get("english_notes")
+                slide["notes"] += ("\nOriginal " if en else "\n原图 ") + f'{item["reference"]} · {item["source"]}\nSHA-256 {item["sha256"]}'
                 if re.search(r"wait|等待",claim,re.I):
-                    slide["notes"] += "\n讨论等待时长时说明计时起止点。仅凭等待时间不能判断全程耗时。"
+                    slide["notes"] += ("\nIdentify when waiting starts and ends. Total journey time needs separate evidence."
+                                       if en else "\n讨论等待时长时说明计时起止点。仅凭等待时间不能判断全程耗时。")
                 elif re.search(r"distance|距离",claim,re.I):
-                    slide["notes"] += "\n讨论路径长度时先核对起终点是否一致。距离差不能直接换算为时间差。"
+                    slide["notes"] += ("\nCheck the route endpoints. A distance difference alone cannot establish a time saving."
+                                       if en else "\n讨论路径长度时先核对起终点是否一致。距离差不能直接换算为时间差。")
                 return dict(slide["figure"],src=str(self.root/item["source"]))
             issue = "missing_or_invalid_mapped_picture"
         slide["figure_issue"] = issue
@@ -222,11 +225,13 @@ def check_panels(slide, figure, paper, rows, index):
             slide["figure"]={k:v for k,v in updated.items() if k!="src"}
             row.update(ok=True,clip=list(clip),panels=[list(r) for r in pieces],
                        sha256=digest(Path(figure["src"]).read_bytes()))
-            slide["notes"]+=f"\n原图 {src['path']} 第 {block['page']} 页，分图 {'、'.join(labels)}。"
+            slide["notes"]+=(f"\nOriginal {src['path']}, p. {block['page']}, panels {', '.join(labels)}."
+                             if slide.get("english_notes") else f"\n原图 {src['path']} 第 {block['page']} 页，分图 {'、'.join(labels)}。")
             return updated
     except (ValueError,RuntimeError,OSError) as exc:
         row["reason"]=str(exc)
         slide.pop("figure",None)
         slide["figure_issue"]="unverified_pdf_panels"
-        slide["notes"]+="\n复合图面板未能唯一匹配，已保留文字，须回查原图。"
+        slide["notes"]+=("\nPanel assignment is ambiguous. Verify the original graphic."
+                         if slide.get("english_notes") else "\n复合图面板未能唯一匹配，已保留文字，须回查原图。")
         return None

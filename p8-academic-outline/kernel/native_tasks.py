@@ -260,9 +260,48 @@ def template_plan(candidates, constraints, brief, classify, heading=None):
     return plan
 
 
+_DECK_REFERENCE = re.compile(
+    r"(?:第\s*\d+\s*页|(?:[图表]|\b(?:fig(?:ure)?s?|tab(?:le)?s?|slides?)\.?)"
+    r"\s*[Ss]?\d+(?:[.-]\d+)*(?:[a-zA-Z](?![a-zA-Z]))?)", re.I)
+
+
+def _migration_quantities(text):
+    """Skip labels without shifting offsets into the original paragraph."""
+    masked = _DECK_REFERENCE.sub(lambda m: "\ufffc" * len(m.group()), text)
+    return _QUANTITY.finditer(masked)
+
+
+def _migration_evidence(text, sources):
+    """Match the source slice, tolerating only the width of horizontal spacing.
+
+    A material reader may collapse repeated spaces. Never remove a separator,
+    fold case or convert symbols. Prefer a literal hit in any document.
+    """
+    text = text.strip()
+    if not text:
+        return None
+    for src in sources:
+        found = _exact_match(text, src, src["blocks"])
+        if found:
+            return dict(found, match="exact")
+    fields = re.split(r"[^\S\r\n\v\f]+", text)
+    if len(fields)<2:
+        return None
+    pattern = re.compile(r"[^\S\r\n\v\f]+".join(map(re.escape,fields)))
+    for src in sources:
+        for block in src["blocks"]:
+            hit = pattern.search(block["text"])
+            if hit:
+                # Anchor the actual material substring, never infer char_end
+                # from the uncollapsed PowerPoint text.
+                found = _exact_match(hit.group(),src,[block])
+                if found:
+                    return dict(found,match="horizontal_spacing",slide_text=text)
+    return None
+
+
 def migrate(source, materials, constraints, work_dir):
     """Rebuild a simple source deck on a different master without paraphrasing."""
-    from . import evidence
     from pptx.enum.shapes import PP_PLACEHOLDER as PH
     path = Path(source)
     if not path.is_file():
@@ -315,19 +354,38 @@ def migrate(source, materials, constraints, work_dir):
             row["title_from_first_text_frame"] = True
         if title in body:
             warn("duplicate_title_in_body")
-        for text in body or [title]:
-            found = evidence.find(text, materials, min_len=1)
-            row["material_matches"].append(found if found and found["checked"] else None)
-            if materials["sources"] and not row["material_matches"][-1]:
-                warn("no_exact_material_match", text=text)
+        for frame_no, frame in enumerate(body or [title], 1):
+            # PowerPoint separates paragraphs with LF and manual breaks with VT.
+            # Keep source text intact for slide evidence and link reconstruction.
+            for para_no, paragraph in enumerate(frame.split("\n"), 1):
+                if not paragraph.strip():
+                    continue
+                found = _migration_evidence(paragraph,materials["sources"])
+                location = dict(frame=frame_no, paragraph=para_no)
+                row["material_matches"].append(dict(found, **location) if found and found["checked"] else None)
+                if materials["sources"] and not row["material_matches"][-1]:
+                    warn("no_exact_material_match", text=paragraph, **location)
         text = "\n".join([title, *body])
-        blocks.append(dict(kind="slide_text", page=pos, idx=1, text=text, locator=locator, slide_id=page.slide_id))
+        blocks.append(dict(kind="slide_text", page=pos, idx=1, text=text, locator=locator,
+                           slide_id=page.slide_id, original_title=title_shape.text if title_shape is not None else ""))
         note = page.notes_slide.notes_text_frame if page.has_notes_slide else None
         row["notes_from_source"] = bool(note and note.text)
         cover = title_shape is not None and title_shape.placeholder_format.type == PH.CENTER_TITLE
-        measures = _QUANTITY.findall(re.sub(r"第\s*\d+\s*页|\bslides?\s+\d+", "", text, flags=re.I))
-        if len(measures) >= 2:
-            question = f"{measures[0]}与{measures[1]}分别对应哪种条件，能否直接比较？"
+        measurements = {}
+        for paragraph in body:
+            for m in _migration_quantities(paragraph):
+                unit = re.sub(r"^[+−\d,.\s-]+", "", m.group())
+                if unit and unit.lower() not in {"and", "or", "to", "vs", "of", "in", "for"}:
+                    # The question compares readings, not the spacing inherited
+                    # from different source text frames.
+                    measurements.setdefault(unit, []).append(" ".join(m.group().split()))
+        pair = next((values for values in measurements.values() if len(values) == 2), None)
+        if pair and pair[0] != pair[1]:
+            question = f"{pair[0]}与{pair[1]}分别对应哪种条件，能否直接比较？"
+        elif pair:
+            question = f"两项读数同为 {pair[0]}，测量精度和观察条件是否一致？"
+        elif frames:
+            question = "图表中的各组如何定义，横纵轴或表头采用什么单位？"
         elif re.search(r"不能|仅|局限|缺乏|未知|无法", text):
             question = f"根据“{title}”，哪些情形尚未得到验证？"
         elif cover:
@@ -508,6 +566,15 @@ def _installed_faces():
     return sorted(names) or None
 
 
+def _hans_family(face):
+    """Compare PDF PostScript family names to their common theme aliases."""
+    value = re.sub(r"[\s_-]", "", (face or "").split("+")[-1].casefold())
+    value = re.sub(r"(?:bolditalic|bold|italic|regular|psmt)$", "", value)
+    return {"微软雅黑": "microsoftyahei", "微软雅黑light": "microsoftyaheilight",
+            "宋体": "simsun", "黑体": "simhei", "等线": "dengxian",
+            "仿宋": "fangsong", "楷体": "kaiti"}.get(value, value)
+
+
 def delivery_issue(mode, reports, checks):
     """Keep page-level recovery separate from a verified template or picture."""
     audit = checks.get("pdf",{}).get("native_text_audit",[])
@@ -539,6 +606,17 @@ def delivery_issue(mode, reports, checks):
                         pdf_match=seen,pdf_fonts=fonts))
                     if installed and not match and not seen:
                         row["release_issues"].append(dict(reason="font_substitution",field=field,requested=face))
+                for sample in a.get("hans_fonts", []):
+                    expected = _hans_family(sample["requested"])
+                    actual = sample["pdf_fonts"]
+                    reason = None
+                    if not actual or not expected:
+                        reason = "font_unconfirmed"
+                    elif any(_hans_family(font) != expected for font in actual):
+                        reason = "font_substitution"
+                    row["font_check"].append(dict(sample, status=reason or "matched"))
+                    if reason:
+                        row["release_issues"].append(dict(sample, reason=reason))
                 for k in ("orphan_punctuation","geometry_issues"):
                     if a.get(k):
                         row["release_issues"].append(dict(reason=k,detail=a[k]))
@@ -561,7 +639,7 @@ def delivery_issue(mode, reports, checks):
         return InputIssue("constraint_conflict","模板继承或换图显示未通过核查，详见逐页记录。",pages=problems)
 
 
-def verify_pdf(native, pdf_path):
+def verify_pdf(native, pdf_path, *, template_rows=None):
     """Flag likely clipped text or missing glyphs, including runs split by emphasis."""
     import pymupdf
     def canonical(value):
@@ -569,7 +647,13 @@ def verify_pdf(native, pdf_path):
     rows = []
     with pymupdf.open(pdf_path) as pdf:
         for pos, (page, rendered) in enumerate(zip(native.slides, pdf), 1):
-            text = canonical(rendered.get_text())
+            # PowerPoint may add invisible, overlapping link labels to its PDF.
+            # Exclude them both from clipping checks and from evidence of visible text.
+            blocks=rendered.get_text("dict",flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+            lines=[[s for s in line["spans"] if s.get("alpha",255)>0 and
+                    s.get("char_flags",16) & 24] for b in blocks for line in b.get("lines",[])]
+            visible_lines=["".join(s["text"] for s in line) for line in lines]
+            text=canonical("".join(visible_lines))
             missing = []
             required_counts = {}
             for name, cell, frame in pptxout.native_text_frames(page.shapes):
@@ -584,10 +668,9 @@ def verify_pdf(native, pdf_path):
                     if rendered_count<required_counts[expected]:
                         missing.append(dict(shape=name,cell=cell,text=paragraph.text,
                                             expected_occurrence=required_counts[expected],rendered_count=rendered_count))
-            punctuation = [line.strip() for line in rendered.get_text().splitlines()
+            punctuation = [line.strip() for line in visible_lines
                            if re.fullmatch(r"[，。！？；、]+", line.strip())]
-            spans = [s for b in rendered.get_text("dict",flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
-                     for line in b.get("lines",[]) for s in line["spans"] if s["text"].strip()]
+            spans = [s for line in lines for s in line if s["text"].strip()]
             boxes = [pymupdf.Rect(s["bbox"]) for s in spans]
             issues = []
             bounds = rendered.rect + (-1,-1,1,1)
@@ -603,6 +686,38 @@ def verify_pdf(native, pdf_path):
                              image_boxes=[list(im["bbox"]) for im in rendered.get_image_info()],
                              pdf_fonts=sorted({s["font"] for s in spans}),geometry_issues=issues,
                              orphan_punctuation=punctuation))
+            if template_rows and pos <= len(template_rows):
+                # Match each placeholder separately. A correctly rendered body
+                # cannot validate an unrelated title that used a fallback font.
+                samples = rows[-1]["hans_fonts"] = []
+                for entry in template_rows[pos-1].get("filled", []):
+                    info = entry.get("hans")
+                    if not info:
+                        continue
+                    slot = page.placeholders[entry["idx"]]
+                    box = pptxout._bounds(slot)
+                    letters, faces = [], []
+                    for sp, bounds in zip(spans, boxes):
+                        if None not in box:
+                            x, y, w, h = box
+                            cx, cy = (bounds.x0+bounds.x1)/2, (bounds.y0+bounds.y1)/2
+                            if not (x-2 <= cx <= x+w+2 and y-2 <= cy <= y+h+2):
+                                continue
+                        chars = re.findall(r"[\u3400-\u9fff]", sp["text"])
+                        letters.extend(chars)
+                        faces.extend([sp["font"]] * len(chars))
+                    content = "".join(letters)
+                    start = 0
+                    for n in info["paragraphs"]:
+                        original = slot.text_frame.paragraphs[n-1].text
+                        key = "".join(re.findall(r"[\u3400-\u9fff]", original))
+                        offset = content.find(key, start)
+                        seen = []
+                        if offset >= 0:
+                            start = offset + len(key)
+                            seen = sorted(set(faces[offset:start]))
+                        samples.append(dict(field=info["source"], role=entry["field"], idx=entry["idx"],
+                                            paragraph=n, text=original, requested=info["requested"], pdf_fonts=seen))
     return rows
 
 
@@ -747,6 +862,10 @@ def trace_objects(native, slides, materials, source, edit_log):
             if item["cell"] and item["cell"][1]>1 and re.fullmatch(r"[+−-]?\d+(?:\.\d+)?", text):
                 label = labels.get((item["shape_id"],item["cell"][0]))
                 item["paper"] = _category_match(label, text, papers)
+            elif original is not None and edit_log is None:
+                ref = _migration_evidence(text,papers)
+                if ref:
+                    item["paper"] = ref
             else:
                 for src in papers:
                     ref = _exact_match(text, src, src["blocks"]) or _exact_match(prior, src, src["blocks"])
@@ -756,17 +875,30 @@ def trace_objects(native, slides, materials, source, edit_log):
             if old:
                 item["same_text"] = text == prior
             item["quantities"] = []
-            for m in _QUANTITY.finditer(text):
+            # Only P9 migration has a source presentation without an edit log.
+            quantities = _migration_quantities if original is not None and edit_log is None else _QUANTITY.finditer
+            for index,m in enumerate(quantities(text)):
                 value = dict(raw=m.group(), start=m.start(), end=m.end())
                 for field in ("source_span", "paper"):
                     anchor = item.get(field)
                     if not anchor:
                         continue
                     span = anchor["quote"]
+                    if anchor.get("match")=="horizontal_spacing":
+                        # Repeated values are disambiguated by the verified
+                        # paragraph, including spaces between number and unit.
+                        matches=list(quantities(span))
+                        if index<len(matches):
+                            q=matches[index]
+                            if q.group().split()==m.group().split():
+                                value[field]=dict(locator=anchor["locator"],
+                                    char_start=anchor["char_start"]+q.start(),
+                                    char_end=anchor["char_start"]+q.end())
+                        continue
                     if text == span:
                         start = m.start()
                     else:
-                        positions = [q.start() for q in _QUANTITY.finditer(span) if q.group()==m.group()]
+                        positions = [q.start() for q in quantities(span) if q.group()==m.group()]
                         if len(positions) != 1:
                             continue
                         start = positions[0]

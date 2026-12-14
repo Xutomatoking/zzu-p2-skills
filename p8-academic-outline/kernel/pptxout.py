@@ -365,7 +365,7 @@ def native_text_frames(shapes):
             yield shape.name, None, shape.text_frame
 
 
-def _edit_text(slide, edit):
+def _edit_text(slide, edit, review=None):
     """Match once within a paragraph. Keep formatting outside the matched span."""
     old = edit["text"]
     if not old:
@@ -378,18 +378,27 @@ def _edit_text(slide, edit):
         if ("shape" in edit and edit["shape"] != shape_name) or ("cell" in edit and edit["cell"] != cell):
             continue
         for para in frame.paragraphs:
+            if review is not None and edit["op"] == "replace_figure":
+                if para.text == "".join(r.text for r in para.runs):
+                    matches.extend((para, pos) for pos in review.reference_positions(para.text, old))
+                continue
             pos = para.text.find(old)
             if pos >= 0:
                 if para.text.find(old, pos + 1) >= 0 or para.text != "".join(r.text for r in para.runs):
                     raise InputIssue("constraint_conflict", "目标文字有歧义或包含不支持的域。")
                 matches.append((para, pos))
+    if review is not None and edit["op"] == "replace_figure" and not matches:
+        return "original_reference_not_found"
     if len(matches) != 1:
         raise InputIssue("constraint_conflict", "目标文字必须在指定幻灯片中唯一匹配。")
     para, start = matches[0]
     end = start + len(old)
     if edit["op"] == "shorten":
         from .native_tasks import check_rewrite
-        reason = check_rewrite(para.text, para.text[:start] + edit["replacement"] + para.text[end:])
+        revised = para.text[:start] + edit["replacement"] + para.text[end:]
+        reason = check_rewrite(para.text, revised)
+        if not reason and review is not None:
+            reason = review.rewrite(para.text, revised)
         if reason:
             return reason
     offset = 0
@@ -500,7 +509,7 @@ def _replace_picture(slide, edit, asset_dir):
             "after_sha256": hashlib.sha256(part.blob).hexdigest()}
 
 
-def edit_deck(source, destination, edits, format_edits=None, asset_dir=None):
+def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, review=None):
     prs = _read_presentation(source)
     originals = list(prs.slides)
     by_id = {s.slide_id: s for s in originals}
@@ -512,6 +521,11 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None):
         raise InputIssue("missing_input:edits", "编辑现有幻灯片需要编辑指令。")
     for edit in edits:
         op = edit["op"]
+        if review is not None:
+            reason = review.check(edit)
+            if reason:
+                rejected.append({"edit": edit, "reason": reason})
+                continue
         if op == "reorder":
             order = edit["order"]
             if sorted(order) != sorted(by_id):
@@ -532,13 +546,17 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None):
             sid = edit["slide_id"]
             if sid not in by_id:
                 raise InputIssue("constraint_conflict", "编辑指令指定的幻灯片不存在。")
-            if op == "replace_figure" and "image" in edit:
+            picture = op == "replace_figure" and "image" in edit
+            if picture and review is None:
                 pictures.append(_replace_picture(by_id[sid], edit, asset_dir or Path(source).parent))
             if op != "replace_figure" or "text" in edit:
-                reason = _edit_text(by_id[sid], edit)
+                reason = _edit_text(by_id[sid], edit, review)
                 if reason:
                     rejected.append({"edit": edit, "reason": reason})
                     continue
+            # P7 checks the complete citation before committing a paired image change.
+            if picture and review is not None:
+                pictures.append(_replace_picture(by_id[sid], edit, asset_dir or Path(source).parent))
             touched.add(sid)
         else:
             raise InputIssue("constraint_conflict", "编辑指令包含不支持的操作。")
@@ -579,8 +597,16 @@ def _theme(layout):
     root = etree.fromstring(layout.slide_master.part.part_related_by(RT.THEME).blob)
     ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
     scheme = root.find(".//a:clrScheme/a:accent1", ns)[0]
+    def hans(role):
+        family = root.find(f".//a:{role}Font", ns)
+        for path in ("a:ea", "a:font[@script='Hans']"):
+            font = family.find(path, ns)
+            if font is not None and font.get("typeface"):
+                return font.get("typeface")
+        return None
     return {"major_latin": root.find(".//a:majorFont/a:latin", ns).get("typeface"),
             "minor_latin": root.find(".//a:minorFont/a:latin", ns).get("typeface"),
+            "major_hans": hans("major"), "minor_hans": hans("minor"),
             "accent1": scheme.get("lastClr") or scheme.get("val")}
 
 
@@ -627,11 +653,35 @@ def template_title_support(title, quote, context):
     return "unverified"
 
 
-def _fill_slot(slot, paragraphs, field, row):
+def _fill_slot(slot, paragraphs, field, row, use_hans=False):
     # No explicit xfrm or run styling: layout/master changes continue to propagate.
     slot.text = "\n".join(paragraphs)
-    row["filled"].append({"idx": slot.placeholder_format.idx, "name": slot.name,
-                          "field": field, "bounds_pt": _bounds(slot)})
+    idx = slot.placeholder_format.idx
+    entry = {"idx": idx, "name": slot.name, "field": field, "bounds_pt": _bounds(slot)}
+    row["filled"].append(entry)
+    if not use_hans or not re.search(r"[\u3400-\u9fff]", slot.text):
+        return
+    # In an English-language template PowerPoint otherwise substitutes SimSun
+    # for a Hans title even when the master specifies a different typeface.
+    layout = slot.part.slide.slide_layout
+    base = layout.placeholders.get(idx=idx)
+    style = "titleStyle" if field == "title" else "bodyStyle"
+    explicit = (base._element.xpath("./p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr/a:ea/@typeface")
+                if base is not None else [])
+    inherited = layout.slide_master._element.xpath(
+        f"./p:txStyles/p:{style}/a:lvl1pPr/a:defRPr/a:ea/@typeface")
+    selector = next(iter(explicit or inherited), "+mj-ea" if field == "title" else "+mn-ea")
+    key = {"+mj-ea": "major_hans", "+mn-ea": "minor_hans"}.get(selector)
+    face = row["theme"].get(key) if key else selector
+    marked = []
+    for n, paragraph in enumerate(slot.text_frame.paragraphs, 1):
+        if (re.search(r"[\u3400-\u9fff]", paragraph.text)
+                and not re.search(r"[\u3040-\u30ff\uac00-\ud7af]", paragraph.text)):
+            paragraph._p.get_or_add_pPr().get_or_add_defRPr().set("lang", "zh-CN")
+            marked.append(n)
+    if marked:
+        entry["hans"] = dict(requested=face, source=key or ("layout" if explicit else "master"),
+                             language="zh-CN", paragraphs=marked)
 
 
 def _fallback_area(prs, slide, field):
@@ -680,7 +730,7 @@ def _fallback_text(prs, slide, field, lines, row):
                              "bounds_pt": _bounds(box)})
 
 
-def adapt_template(source, destination, slides, layout_names, content):
+def adapt_template(source, destination, slides, layout_names, content, *, use_hans=False):
     prs = _open_template(source, {"canvas": {"w": 960, "h": 540}})
     template_footers = {}
     footer_types = (PH.FOOTER, PH.DATE, PH.SLIDE_NUMBER)
@@ -740,7 +790,7 @@ def adapt_template(source, destination, slides, layout_names, content):
         if wells:
             bodies = wells
         if titles:
-            _fill_slot(titles[0], [title], "title", row)
+            _fill_slot(titles[0], [title], "title", row, use_hans)
         else:
             _fallback_text(prs, slide, "title", [title], row)
         if image:
@@ -778,7 +828,7 @@ def adapt_template(source, destination, slides, layout_names, content):
             for j, slot in enumerate(bodies[:len(body)]):
                 # The last available slot holds the remaining paragraphs.
                 group = body[j:] if j == len(bodies)-1 else [body[j]]
-                _fill_slot(slot, group, "body", row)
+                _fill_slot(slot, group, "body", row, use_hans)
         elif body:
             _fallback_text(prs, slide, "body", body, row)
         used = {entry["idx"] for entry in row["filled"]}

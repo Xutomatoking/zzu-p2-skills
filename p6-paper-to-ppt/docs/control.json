@@ -1,0 +1,108 @@
+{
+  "task": "p6",
+  "control": {
+    "id": "base",
+    "name": "BASE arm - naive deck (ablation)",
+    "challenge": "ablation",
+    "kind": "deck",
+    "spec_mode": "rules",
+    "canvas": {
+      "w_mm": 338.7,
+      "h_mm": 190.5,
+      "dpi": 150,
+      "margin_mm": 19.8,
+      "bg": "#FFFFFF"
+    },
+    "palette": [
+      "#555555"
+    ],
+    "deck": {
+      "accent": "#555555",
+      "section": "Deck",
+      "section_pt": 9.5,
+      "title_pt": 24.0,
+      "body_pt": 14.0,
+      "min_pt": 9.0,
+      "footer": "auto deck",
+      "evidence": false
+    },
+    "type": {
+      "title": 8.5,
+      "entity": 7.0,
+      "note": 6.0,
+      "panel": 9.0,
+      "zone_label": 6.0,
+      "leading": 1.25,
+      "min_pt": 5.5
+    },
+    "stroke": {
+      "box": 0.7,
+      "flow": 0.9,
+      "hair": 0.35,
+      "zone": 0.5
+    },
+    "figure_base": {
+      "canvas": {
+        "w_mm": 150,
+        "h_mm": 55,
+        "dpi": 300,
+        "margin_mm": 4
+      },
+      "type": {
+        "title": 0.1,
+        "entity": 5.4,
+        "note": 4.6,
+        "panel": 5.6,
+        "zone_label": 4.4,
+        "leading": 1.2,
+        "min_pt": 4.0
+      },
+      "stroke": {
+        "box": 0.55,
+        "flow": 0.75,
+        "hair": 0.3,
+        "zone": 0.35
+      }
+    },
+    "cim": {
+      "max_entities": 12,
+      "default_zone": "main",
+      "kind_rules": [],
+      "zone_rules": [],
+      "zone_labels": {
+        "main": "Main"
+      },
+      "legend_order": []
+    },
+    "exports": {
+      "formats": [
+        "pptx",
+        "pdf",
+        "png"
+      ],
+      "dpi": 150
+    },
+    "qa": {
+      "min_font_pt": 9.0
+    }
+  },
+  "reference": {
+    "slides": 10,
+    "minutes": 12,
+    "must_cite": [
+      "Figure 3",
+      "2.4-fold",
+      "P = 0.003"
+    ],
+    "claims": [
+      "Hypoxia stabilises HIF-1alpha by reducing PHD2 activity",
+      "Nuclear HIF-1alpha/ARNT activates VEGFA, LDHA and VHL",
+      "VHL closes a negative feedback loop"
+    ]
+  },
+  "inputs": [
+    "case.json",
+    "task.md",
+    "material.md"
+  ]
+}

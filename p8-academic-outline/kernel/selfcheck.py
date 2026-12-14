@@ -38,6 +38,19 @@ def build(result: dict, ctx: dict) -> dict:
     return report
 
 
+def reconcile(report, result):
+    """A technically valid file may still omit a requested source, fact or edit."""
+    report["status"]=result["status"]
+    if result["status"]!="success" and not report["would_block_release"]:
+        detail={"reason_code":result.get("reason_code"),"reason":result.get("reason")}
+        report["checks"].append(_block("delivery",False,detail))
+        report["failed"].append("delivery")
+        report["would_block_release"].append("delivery")
+        report["ok"]=False
+        n=len(report["checks"])
+        report["summary"]="%d/%d blocks passed" % (n-len(report["failed"]),n)
+
+
 def _block(name, ok, detail, blocking=True):
     return {"name": name, "ok": bool(ok), "blocking": blocking, "detail": detail}
 
@@ -47,7 +60,7 @@ def _contract_block(result: dict) -> dict:
     fields = report.get("fields", 0)
     covered = report.get("covered", 0)
     empty = [row["field"] for row in report.get("mapped", [])
-             if result.get(row["field"]) in (None, "", [], {})]
+             if row.get("handler")!="core" and result.get(row["field"]) in (None, "", [], {})]
     return _block("contract", covered == fields and not empty,
                   {"fields": fields, "covered": covered, "fallback": report.get("fallback"),
                    "empty_fields": empty})
@@ -123,7 +136,9 @@ def to_markdown(report: dict) -> str:
              "| block | verdict | detail |", "|---|---|---|"]
     for c in report["checks"]:
         detail = c["detail"]
-        if c["name"] == "contract":
+        if c["name"] == "delivery":
+            txt = str(detail.get("reason") or detail.get("reason_code")).replace("|","/").replace("\n"," ")
+        elif c["name"] == "contract":
             txt = "fields %s/%s, fallback %s" % (detail.get("covered"), detail.get("fields"),
                                                  detail.get("fallback"))
         elif c["name"] == "evidence":

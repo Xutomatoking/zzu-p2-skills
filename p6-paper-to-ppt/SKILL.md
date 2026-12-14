@@ -9,6 +9,30 @@ description: Turn a research paper into a claim-per-slide academic deck (PPTX + 
 
 **入口文件** [`p6-paper-to-ppt/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p6-paper-to-ppt/SKILL.md)
 
+先核对页数、时长、模板与原文。生成前在工作区列出本研究的主结果、比较对象、数值单位、限制及出处。生成后逐项在实际 PPTX 和 PDF 中找回，任何核心读数缺失都应优先用来源明确的结果页替换重复背景。小样、参考文献和图注不得冒充本研究的主要证据。
+
+## 主要结局只在正文、表格或图中时
+
+1. 在 Results 或“结果”内定位主要结局的原句，区分主要终点、探索性亚组、既往文献和敏感性分析。记录比较组、分母、观测时点和单位。四页短报告先保留问题、比较方法、主要证据、适用边界。正文明确标记主要结局时，自动选句会一起比较摘要和正文。缺少明确措辞时，用 `--cim` 把核定的结果句放到对应页。
+2. 硬性要求展示原图时，优先在 `constraints.required_figures` 中填写编号数组，例如 `["Figure 2", "Table 3"]`。也支持任务书中的“展示图2”“Show Table 3”等直接指令。含备选、排除条件或复杂组合时请手工核对。自动选页优先查找原句中的同号图表，显式页稿保持作者的页序。检查 `required_figures.json` 的展示页和缺项，缺图会保留部分交付。不要用 `citation_only` 代替指定图表。
+3. 对照 `slide_evidence.json` 内的 `evidence.locator` 与 `figure.locator`。前者定位主张，后者定位图注。再用 `figure.page` 和 `figure.clip` 回到同一来源 PDF。声明图号与引句冲突、分图无对应标签或一页有多个不明确的编号时，拆页或更正引文后重新生成。
+4. `pdf_figure_audit.json` 单独记录原 PDF 裁剪、PPTX 内嵌图的哈希与像素核对，以及导出 PDF 中图片的位置和渲染差异。Office 可能重新压缩图像，因此导出页用缩略图比较，不能代替核对图内坐标、单位或统计结论。对只有位图的结果，请放映原图并在图例上指出对应组，避免把估读值写成精确文字。
+5. 对规则、有文字层的表格，`figure.table.rows` 记录单元格行列、文字及 PDF 边框。可用 PyMuPDF 的 `page.get_textbox(fitz.Rect(cell["bbox"]))` 逐格回读。单行表或指标名称有唯一最高词项匹配时，版面足够会把表头和候选行另放为可编辑文本框。检查 `selected_row`（含表头、从 1 开始）、`selected_by` 和 `editable_extract`，核对候选行确属主要结局。匹配有歧义、合并单元格、复杂多层表头或扫描图表均需人工确认。原始图表保留为图片。
+
+## 指定图表、样本量与限制
+
+英文汇报可在 constraints.notes_language 中指定 en，中文讲解指定 zh。未指定时先读 language 和任务书的讲稿语言，再按原文判断。自动提示、时段和图表指引会采用讲稿语言。引用的原文、文件名和自写讲稿保留原样，不自动翻译。若原文与目标语言不同，需在 CIM 中提供核对过的讲者提示。
+
+复核主要比较时，查 paper_scope.json 的 primary_interval 和 conclusion_scope_*。有独立来源的区间句在图下有足够空间时采用可编辑文字，否则在备注中核对。特别留意统计不显著与等效的区别。图表未能匹配时核对页内警告及缺图清单。
+
+若自动生成的主要差值页已在本页备注引用唯一的等效限制原句，且该页明确报告不显著，程序会再次核对来源和版面，尝试把底部讨论问题换成这条原句。正文页脚并列两条定位。引文歧义、空间不足或使用自写页稿时保留原提示。speakers_notes.md 中的原文引句单列为核验材料。
+
+独立图片和 PDF 中的表格可以同时使用。在 `figure_map` 填写外部图片及摘要，在 `required_figures` 列出要展示的图表编号。中文“表 3 样本特征”等空格分隔的短题名可用于定位原表。检查 `figure.caption` 是否保留原题名，以及 `figure.clip` 是否涵盖全部表头、单位和外框。只有正文提到编号、题注不清楚或多个区域竞争时，请回查原 PDF。
+
+自动模式处理带明确方法、结果和局限性标题的单篇 PDF 且任务指定展示图表时，会用主要比较区间、研究设计、分组数量或推断范围替换重复题注和重复的图像文件说明。若原表由单元格矩形逐格绘制，只有能验证完整网格时才会将裁剪扩至外框。`figure.clip` 是放映时使用的原图区域，`figure.table_text_bbox` 若存在则记录提取单元格文字所用的检测区域。
+
+在结果节，若主结果紧接着一个独立差值区间句，自动模式会检查原文连续性、比较对象和计量单位。可关联的原句优先占用重复题注页，页数紧张时保留在讲稿，另列 `note_evidence`。查看 `paper_scope.json` 中 `sample`、`scope`、`primary_interval` 的正文或备注位置。若识别出的某一类依据全部缺失，或出现 `unresolved_interval`，证据检查失败并保留部分交付。请按 `missing` 中的原句与定位核对归属。自动检查只覆盖识别出的原句，仍需人工核对各组分母、随访时间、先导研究、次要结局限定和外推条件。
+
 **做什么**：论文/材料 + 听众与时长约束 → 可编辑 `deck.pptx` + 矢量 `deck.pdf` + 每页 PNG +
 每页证据映射 + 讲稿备注 + 页级自检。
 
@@ -69,7 +93,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
    用 `constraints.slide_count` 指定正文页数，`duration_min` 指定总时长。总时长含问答时填 `qa_minutes`，主讲按逐页权重分配剩余分钟。用 `outline.md` 核对时间窗。
 
-   提供 `constraints.template` 时沿用模板画布和母版，移除示例页，在空白版式放置可编辑文本。`template_report.json` 列出移除数与逐页文本核对结果，矢量预览不模拟母版背景。请另查自定义页脚、装饰和主题字体。
+   提供 `constraints.template` 时沿用模板画布和母版，移除示例页，在空白版式放置可编辑文本。`template_report.json` 列出移除数与逐页文本核对结果，使用模板时优先从最终 PPTX 经 PowerPoint 或 LibreOffice 导出，检查 template_report.json 的 render.fidelity。若为 limited_preview，简化预览无法保证母版一致，保留 partial。请另查自定义页脚、装饰和主题字体。
 
 2. **写 deck spec（Agent 负责内容）**
 
@@ -124,7 +148,7 @@ cat /app/output/selfcheck.md    # 期望 5/5 PASS：contract / evidence / struct
 
 自动生成的备注会优先核对主张所在段的范围限制、观测方式或结果。打开 PPTX 备注页和 `slide_evidence.json`，通过 `note_evidence` 的定位及字符区间回读原句。页数不足时，仅在已有证据的句界拆页。
 
-- 预览 PNG 从同一套页面布局生成的矢量 PDF 渲染。原生放映效果和母版背景须在演示软件中复核。
+- 逐页 PNG 来自所交付的 PDF。核对母版背景、页脚、标题及关键图表有无遮挡。
 - 已验证英文论文、10 页 / 12 分钟、单栏正文、内置母版，以及有样页的 4:3 模板和含问答的教学报告。
 - 未验证超宽表格、公式图片化、双屏演示备注打印机版式。
 - 不联网；不写 `--out` 与 `--work` 以外的路径。
@@ -176,3 +200,5 @@ PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF
 在 case.json 的 constraints.source_deck 填写输入目录中的 PPTX 文件名。先从工作目录 original_pages.json 找到原生 slide_id，再在 case.json 顶层 edits 中指定修改。shorten 需提供 slide_id、text 和 replacement。检查 edit_log.json 和保留页，另存原稿。普通论文转稿时省略 source_deck。
 
 仅当任务明确接受图号或文字引文且无需展示原图时，才可显式设置 constraints.citation_only 为 true。找不到原图的非图页会标注 citation_only_no_graphic，讲者备注说明未匹配到图像。需要原图时保持默认，切勿用该选项跳过缺图核验。
+
+长论文短报告请对照摘要中的主要估计、比较对象及限制检查选页。单篇有独立摘要和量化结果的论文，在 4–14 页自动提纲中优先保留研究问题、方法、主读数、适用边界和有来源的图示。核对 work/deck.json 中 story_role、原句和 locator，检查被省略的次要结果是否改变结论。计划中的研究不能当成已验证的结果。摘要中出现不相关的数字、分组条件不完整或图号与正文不一致时，回到论文正文并用逐页引文显式改稿。显式图号映射与作者提纲优先。
