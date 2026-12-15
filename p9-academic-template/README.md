@@ -20,3 +20,5 @@ python src/reproduce.py --input /input --out /app/output --work /app/work
 ## 独立回读示例
 
 在包根目录执行 `python -B examples/check_roundtrip.py ../local-check`，传入尚未创建的输出目录。脚本自行构造合成材料，运行正式入口并检查原始输入摘要、原生 PPTX 和实际导出 PDF。各子目录的 `checks.json` 保存逐项判定，`out/` 保留成品。需要可用的 PowerPoint 或 LibreOffice。仅供本地功能复测。
+
+带表格、原生图表及来源脚注的四页迁移可用 `python -B examples/check_data_migration.py ../data-check` 独立复测。打开 `review/out/deck.pptx` 和 `review/out/deck.pdf`，对照 `review/checks.json` 核对工作簿读数、表格、注释链接和实际占位符。

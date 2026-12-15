@@ -94,6 +94,29 @@ def compile_edits(brief, pages):
         ("shorten", r'(?i:shorten)\s+' + quoted + r'\s+(?i:to)\s+' + quoted + r'\s+(?i:on slide)\s+(?P<page>\d+)'),
         ("emphasis", r'(?i:bold|emphasize)\s+' + quoted + r'\s+(?i:on slide)\s+(?P<page>\d+)'),
     ]
+    # Parse page-first English and scoped Chinese notes before the shorter
+    # patterns. The quoted material itself must never act as an instruction.
+    slide = r'(?i:\b(?:on|in|for)\s+(?:original\s+)?slide\s+|(?<!\w)slide\s+)(?P<page>\d+)\b[ \t]*[,，:：]?[ \t]*'
+    speaker = r"(?i:(?:in the |in )?(?:speaker |presenter )?notes?)[ \t]*[,:]?[ \t]*"
+    notes = r"(?:(?:演讲者?|讲者|发言人)?备注|讲稿)(?:中|里)?(?:的)?\s*[,，:：]?\s*"
+    for kind, region in (("notes", speaker), ("slide", "")):
+        start = slide + region
+        patterns.extend([
+            ("shorten:"+kind, start + r'(?i:(?:please\s+)?(?:shorten|condense|abbreviate|compress))\s+' + quoted + r'\s+(?i:to)\s+' + quoted),
+            ("emphasis:"+kind, start + r'(?i:(?:please\s+)?(?:bold|embolden|emphasi[sz]e|make bold))\s+' + quoted),
+            ("emphasis:"+kind, start + r'(?i:make)\s+' + quoted + r'\s+(?i:bold)\b'),
+        ])
+    for kind, region in (("notes", notes), ("slide", "")):
+        start = page + r"[:：,，]?\s*" + region
+        patterns.extend([
+            ("shorten:"+kind, start + r"(?:请)?(?:将|把)?\s*" + quoted + r"\s*(?:缩短|缩写|精简|压缩|简写|浓缩)(?:为|成|至)\s*" + quoted),
+            ("emphasis:"+kind, start + r"(?:请)?(?:加粗|强调)\s*" + quoted),
+            ("emphasis:"+kind, start + r"(?:请)?(?:将|把)?\s*" + quoted + r"\s*(?:加粗|强调)"),
+        ])
+    patterns.extend([
+        ("shorten:notes",r'(?i:shorten)\s+'+quoted+r'\s+(?i:to)\s+'+quoted+r'\s+(?i:in (?:the )?(?:speaker |presenter )?notes? (?:of|on|for) slide)\s+(?P<page>\d+)'),
+        ("emphasis:notes", r"(?:加粗|强调)\s*"+page+notes+quoted),
+    ])
     matches = []
     for op, pattern in patterns:
         for match in re.finditer(pattern, brief):
@@ -103,10 +126,20 @@ def compile_edits(brief, pages):
             pos = _number(groups.pop(match.re.groupindex["page"] - 1))
             if not 1 <= pos <= len(pages):
                 raise InputIssue("constraint_conflict", "指定页码超出原稿范围。", page=pos)
-            edit = dict(op=op, slide_id=pages[pos-1]["slide_id"], text=groups[0])
-            if op == "shorten":
+            action, _, target = op.partition(":")
+            edit = dict(op=action, slide_id=pages[pos-1]["slide_id"], text=groups[0])
+            if target=="notes":
+                edit["target"]="notes"
+            if action=="shorten":
                 edit["replacement"] = groups[1]
-            matches.append((match.start(), match.end(), edit))
+            end=match.end()
+            suffix=re.match(r"[ \t]*[,，]?[ \t]*(?:(?:in (?:the )?)?(?:speaker |presenter )?notes?(?: only)?|(?:仅改|只改|仅限|只限)(?:演讲者?|讲者)?(?:备注|讲稿))(?![A-Za-z])(?=[ \t]*(?:[.。;；!?！？\n]|$))", brief[end:], re.I)
+            if suffix and target!="notes":
+                if len(matches)>0 and re.search(r"(?:only|仅改|只改|仅限|只限)",suffix.group(),re.I):
+                    return [],brief
+                edit["target"]="notes"
+                end+=suffix.end()
+            matches.append((match.start(), end, edit))
     original = [p["slide_id"] for p in pages]
     order = original.copy()
     actions = (
@@ -135,10 +168,27 @@ def compile_edits(brief, pages):
     rest = brief
     for start, end, _ in sorted(matches, reverse=True):
         rest = rest[:start] + rest[end:]
+    # An explicit "leave other slides alone" is compatible with local
+    # edits. Never remove a negative directive referring to named content.
+    remainder = []
+    for phrase in re.split(r"(?:[;；!！。?？\n]|(?<!\d)\.(?=\s|$))", rest):
+        clause = phrase.strip(" \t,，、:-•")
+        if not clause:
+            continue
+        other = re.fullmatch(
+            r"(?:(?:请)?(?:不要|不得|勿|请勿|禁止)(?:改动|修改|更改|变更|编辑|调整|动)(?:其他|其余|其它)(?:任何)?(?:页面|页|内容|部分|幻灯片|文字|对象|元素)|"
+            r"(?:please\s+)?(?:do not|don't|never)\s+(?:change|alter|edit|modify|touch)\s+(?:any |the |all )?(?:other|remaining)\s+(?:slides?|pages?|text|content|objects?|elements?)|"
+            r"(?:please\s+)?(?:do not|don't)\s+(?:change|alter|edit|modify|touch)\s+anything else)",clause,re.I)
+        if other and not any(item.get("op")=="reorder" for _,_,item in matches):
+            continue
+        remainder.append(clause)
+    rest = "；".join(remainder)
+    if re.search(r"(?i:\b(?:if|unless|except|instead of|skip|avoid|without|mustn['’]t|don['’]t)\b)|如果|除非|暂缓|不许|无需|不能|跳过|不允许|避免|而非|不是|不应|请别|只改备注|仅限备注|讲者备注|(?:speaker|presenter) notes?|notes only", rest):
+        return [], brief
     # Unhandled or negated instructions must never be silently applied.
     if re.search(r"不要|不得|禁止|请勿|切勿|别|不必|取消|do not|don't|\bnot\b|不\s*$", rest, re.I):
         return [], brief
-    pending = re.search(r"调整|加粗|强调|改为|替换|缩短|压缩|精简|移至|移到|移动|放到|放在|交换|对调|删除|增加|插入|重排|换图|bold|shorten|move|swap|reorder|replace|delete", rest, re.I)
+    pending = re.search(r"调整|加粗|强调|改为|替换|缩短|压缩|精简|移至|移到|移动|放到|放在|交换|对调|删除|增加|插入|重排|换图|bold|shorten|move|swap|reorder|replace|delete|condense|emphasi[sz]e|insert|remove|simplify|translate|rewrite|italicize|斜体|改写|简写|翻译|调换", rest, re.I)
     return [m[2] for m in sorted(matches)], rest.strip() if pending else ""
 
 

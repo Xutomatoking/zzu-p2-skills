@@ -127,6 +127,7 @@ PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF
 - 在 `template_report.json` 查看 `requested_layout_used`、`required_placeholders_inherited`、`filled`、`paragraphs`、`release_issues`。查对正文实际字号、槽位索引、图片边界和最终 PDF。疑似字体替换、缺槽或版式缺失需要人工复核。
 - 模板页的精确文件与字符定位在备注和 `slide_evidence.json`。若同一来源在所选主讲页中仅有一条能核实的总体样本或适用范围限制，主要结果页可并列该原句，查看 `scope_evidence`。遇到不同研究、亚组、来源歧义或超长条件，需人工确认归属。
 - 明确报告单一差值、单位和完整跨零置信区间时，程序按原文的上下限判断区间是否跨零。在有足够空间的宽正文槽中可添加原生 XY 图，菱形是估计值，横线为报告区间，零线表示差值为零。不会据此推断等效、效应方向或另算显著性。比值、多区间混用、缺单位或重叠风险较高时不画。用 `constraints.interval_chart=false` 关闭补图。
+- 单一主结果可以写成 `difference=−1.20 points (95% confidence interval: [−4.70 points, +2.30 points])` 或 `差值为−0.91毫米（95%置信区间：[−2.77毫米，+0.95毫米]）`。核对负号、小数末尾的零和单位。点估计必须带单位，区间两端共用同一单位或各自标明相同单位。遇到多条读数、不同单位、相对指标、括号不完整等情况时保留原句，勿根据相邻数字补图。
 - 在 `interval_reading` 查原文中的值、字符范围和定位。在 `template_report.slides[].interval_chart` 核对每个 `marks` 的原值、工作簿地址、缓存及 PDF 中可见标签。图表可在 PowerPoint 中编辑。数据标签保留原文精度，修改数据后请同步校核标签和标题或重新生成。
 
 ## 离线试讲与备答

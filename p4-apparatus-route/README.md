@@ -18,6 +18,22 @@ python src/reproduce.py --input examples --out output --work work
 
 ## 两支水路与独立读数
 
+### 分组接线记录
+
+把下列正文保存为 record.md 并列入工单 materials。每个分组都从标题开始，箭头和“接至”均从源口指向目标口。
+
+```text
+物料连接
+- 水箱[W1] → 循环泵[IN]
+- 循环泵[O] 接至 恒温槽[P1]
+回流
+- 恒温槽[RET] → 水箱[R0]
+信号线
+- 恒温槽[S] → 记录仪[CH2]
+```
+
+运行正式入口后核查 R3 回水箱、R4 虚线指向记录仪。每条链接的 `qa.step_sequence.links` 包含 `evidence` 原行和 `flow_context` 分组原文。把最后一条改成“恒温槽的信号输出端 S 接至记录仪的信号输入端 CH2。”应保留相同连接。只给出单端、方向不完整、条件性连接或同一入口重复接入时应核对原件。标题不会沿用到另一份材料。
+
 ```bash
 python src/reproduce.py --input examples/branch --out output-branch --work work-branch
 ```

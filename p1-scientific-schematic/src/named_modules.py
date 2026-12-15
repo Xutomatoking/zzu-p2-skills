@@ -8,34 +8,54 @@ from kernel.scene import _rect_item, _text_item, _edge_items
 
 # An optional identifier belongs only to the complete noun immediately before it.
 _CODE = r"[A-Za-z][A-Za-z0-9_-]{0,25}"
-_CHINESE = r"[\u4e00-\u9fff]{1,18}(?:系统|组件|模块|单元|电路|通道|支路|终端|装置|平台|阵列|接口|电源|开关|机构|仪|计|器|机|镜|站|板|槽|箱|泵|阀|管|屏|端|台|架|片|层)"
+_CHINESE = r"(?:电源|[\u4e00-\u9fff]{1,18}(?:系统|组件|模块|单元|电路|通道|支路|终端|装置|平台|阵列|接口|电源|开关|机构|仪|计|器|机|镜|站|板|槽|箱|泵|阀|管|屏|端|台|架|片|层|卡))"
 _DECL = re.compile(rf"({_CHINESE})(?:\s*[（(]({_CODE})[)）])?")
 _SCALAR = re.compile(r"(.+?)\s*的\s*(延时|延迟|时延|读数|宽度|高度|直径|长度|体积|质量|"
-                     r"功率|额定功率|电压|电流|频率|采样率|采样频率|焦距|分辨率|温度|转速|压力|流量)"
+                     r"功率|额定功率|电压|电流|频率|采样率|采样频率|焦距|分辨率|温度|转速|压力|流量|容量)"
                      r"\s*(?:为|是|=)\s*([+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+−-]?\d+)?)\s*"
-                     r"(ns|us|[μµ]s|ms|s|min|h|毫秒|秒|分钟|小时|mg|g|kg|mL|L|[μµ]L|%|°C|"
+                     r"(ns|us|[μµ]s|ms|s|min|h|毫秒|秒|分钟|小时|mg|g|kg|mL|L|[μµ]L|%|°C|[kKMGT]i?B|"
                      r"[mμµ]?[AV]|[mkMμµ]?W|[kMG]?Hz|nm|mm|[μµ]m|cm|m|[kM]?Pa|rpm|m?L/(?:s|min)|毫米|厘米|米)")
-_UNSUPPORTED = re.compile(r"否|或|不|未|无|可能|拟|考虑|假设|据称|如果|若|仅当|尚|可选|是否|推测|建议|预计|例如|以及其他|等$|[?？]|[不未]含")
+_UNSUPPORTED = re.compile(r"否|或|不|未|无(?!线)|可能|拟|考虑|假设|据称|如果|若|仅当|尚|可选|是否|推测|建议|预计|例如|以及其他|等$|[?？]|[不未]含")
+
+
+def _module_records(materials):
+    """Split bullet lists without changing the cited string or its source offsets."""
+    for text, anchor in cim._sentence_records(materials):
+        for match in re.finditer(r"[^\n;]+",text):
+            line=match[0].strip()
+            if not line:
+                continue
+            pos=anchor["char_start"]+match.start()+match[0].index(line)
+            yield re.sub(r"^(?:[-*•]\s+|\d+[、)]\s*)","",line),dict(
+                anchor,char_start=pos,char_end=pos+len(line),quote=line)
 
 
 def extract(materials, profile):
     """A closed, explicit component list can name a component just once."""
-    records = list(cim._sentence_records(materials))
+    records = list(_module_records(materials))
     rows, readings, pending = [], [], []
     decl, alias, original = {}, {}, {}
     for text, anchor in records:
         line = text.rstrip("。；.").strip()
         claim = re.fullmatch(r"(.+?)\s*(包含|包括|先于)\s*(.+)", line)
-        if claim:
-            raw, verb, rest = claim.groups()
+        composition = re.fullmatch(r"(.+?)\s*(由)\s*(.+?)\s*(?:组成|构成)",line)
+        ordered = re.fullmatch(r"(?:采集|处理|传输|测量|记录|工作|执行|信号|数据)?(?:顺序|流程)\s*[:：]\s*(.+)",line)
+        through = re.fullmatch(r"(?:信号|数据|样品|光线)依次(?:经过|通过|流经)(.+)",line)
+        if claim or composition or ordered or through:
             if _UNSUPPORTED.search(line):
                 pending.append(anchor)
                 continue
-            children = [t.strip() for t in re.split(r"[,，、]|以及|(?<!饱)[和与]", rest)]
-            if verb == "先于" and len(children) != 1:
+            if ordered or through:
+                verb = "先于"
+                parts = re.split(r"→|->",ordered[1]) if ordered else re.split(r"[,，、]|以及|(?<!饱)[和与]",through[1])
+                names=[p.strip() for p in parts]
+            else:
+                raw, verb, rest = (claim or composition).groups()
+                children = [t.strip() for t in re.split(r"[,，、]|以及|(?<!饱)[和与]", rest)]
+                names = [raw] + children
+            if len(names)<2 or (claim and verb=="先于" and len(names)!=2):
                 pending.append(anchor)
                 continue
-            names = [raw] + children
             definitions = []
             for name in names:
                 m = _DECL.fullmatch(name)
@@ -55,7 +75,7 @@ def extract(materials, profile):
             pending.append(anchor)
         elif m := _SCALAR.fullmatch(line):
             readings.append((m,anchor))
-        elif re.search("包含|包括|先于|(?:频率|功率|延时|增益|焦距|采样率|电压|读数|温度).*[0-9]", line):
+        elif re.search("包含|包括|先于|组成|构成|依次|→|->|(?:频率|功率|延时|增益|焦距|采样率|电压|读数|温度).*[0-9]", line):
             pending.append(anchor)
     if not decl or not rows:
         return None
@@ -79,9 +99,9 @@ def extract(materials, profile):
                 spelling, source = original.get(key,(key,anchor))
                 model["entities"].append(dict(id=eid, label=spelling, kind="entity", zone="main",
                     source=source, evidence_state="anchored"))
-        for tail in resolved[1:]:
+        for idx,tail in enumerate(resolved[1:]):
             role = "precedes" if verb=="先于" else "contains"
-            pair = ids[resolved[0]], ids[tail], role
+            pair = ids[resolved[idx if role=="precedes" else 0]], ids[tail], role
             if pair in seen:
                 continue
             seen.add(pair)
@@ -134,11 +154,10 @@ def _families(model):
         return
     flat = len(children)==1
     groups = [root] if flat else children[root]
-    if not flat and (set(groups)!=set(children)-{root} or any(
-            child not in leaves for group in groups for child in children[group])):
-        return
+    uneven = not flat and (set(groups)!=set(children)-{root} or any(
+            child not in leaves for group in groups for child in children[group]))
     paths = []
-    if not sequence:
+    if not sequence and not uneven:
         paths = [list(children[g]) for g in groups]
     else:
         for start in labels:
@@ -153,6 +172,27 @@ def _families(model):
         # Mixed isolated and ordered members require the more general graph layout.
         if not paths or set().union(*map(set,paths))!=leaves:
             return
+    if uneven:
+        # Order chains by the first declared leaf of each path. A lone
+        # component stays disconnected even if it is adjacent to a chain.
+        order=[key for path in sorted(paths,key=lambda p:-len(p)) for key in path]
+        ancestors={}
+        for key in order:
+            trail=[]
+            node=key
+            while node!=root:
+                if node not in parent or parent[node]["src"] in trail:
+                    return
+                node=parent[node]["src"]
+                trail.append(node)
+            ancestors[key]=tuple(reversed(trail[:-1]))
+        # A rectangle cannot enclose two disjoint intervals without also
+        # claiming their intervening leaves. Fall back on those inputs.
+        for owner in set(children)-{root}:
+            members=[i for i,key in enumerate(order) if owner in ancestors[key]]
+            if not members or members[-1]-members[0]+1!=len(members):
+                return
+        return root,False,[[(root,order)]],sequence,parent,labels,ancestors
     rows, used = [], set()
     for path in paths:
         sections = []
@@ -167,7 +207,7 @@ def _families(model):
         rows.append(sections)
     if used!=set(groups):
         return
-    return root,flat,rows,sequence,parent,labels
+    return root,flat,rows,sequence,parent,labels,{}
 
 
 def render(model, profile, engine, constraints, materials, title):
@@ -179,7 +219,8 @@ def render(model, profile, engine, constraints, materials, title):
     plan = _families(model)
     if not plan or constraints.get("panels") or len(split_panels(model,materials,constraints,profile))>1:
         return fallback()
-    root,flat,rows,sequence,parent,labels = plan
+    root,flat,rows,sequence,parent,labels,ancestors = plan
+    levels=max(map(len,ancestors.values()),default=0 if flat else 1)
     cv = profile["canvas"]
     w,h = mm2pt(cv["w_mm"]), mm2pt(cv["h_mm"])
     if w<218 or h<132:
@@ -215,7 +256,7 @@ def render(model, profile, engine, constraints, materials, title):
     # Keep short single-row assemblies compact even on a tall presentation page.
     detail_rows=max([sum(1+bool(n.get("parameter")) for n in group)
                      for group in readings.values()] or [0])
-    limit=head+9+len(rows)*((0 if flat else head+7)+scale*(4.1+1.25*detail_rows))
+    limit=head+9+len(rows)*(levels*(head+7)+scale*(4.1+1.25*detail_rows))
     unused=max(0,y1-y0-limit)
     y0+=unused*.45
     y1-=unused*.55
@@ -231,20 +272,59 @@ def render(model, profile, engine, constraints, materials, title):
         count=sum(len(keys) for _,keys in sections)
         sep=16 if sequence else 8
         each=(w-2*left-10*(len(sections)-1)-sep*(count-len(sections))-(0 if flat else 16*len(sections)))/count
-        if each<30:
+        body_y = y+levels*head
+        body_h = row_h - 6 - levels*(7+head)
+        positions={}
+        if ancestors:
+            # Count left and right padding once per internal frame. Reserve
+            # a clear gap at every transition between siblings or subtrees.
+            keys = sections[0][1]
+            inset=7
+            owners=list(dict.fromkeys(o for key in keys for o in ancestors[key]))
+            each=(w-2*left-2*inset*len(owners)-sep*(len(keys)-1))/len(keys)
+            starts, ends = {}, {}
+            cursor=left
+            last=()
+            for key in keys:
+                path=ancestors[key]
+                for owner in reversed(last):
+                    if owner not in path:
+                        cursor+=inset
+                        ends[owner]=cursor
+                if positions:
+                    cursor+=sep
+                for owner in path:
+                    if owner not in last:
+                        starts[owner]=cursor
+                        cursor+=inset
+                positions[key]=cursor
+                cursor+=each
+                last=path
+            for owner in reversed(last):
+                cursor+=inset
+                ends[owner]=cursor
+            for owner in owners:
+                level=next(p.index(owner) for p in ancestors.values() if owner in p)
+                x=starts[owner]
+                width=ends[owner]-x
+                ty=y+level*head
+                if engine.width(labels[owner],scale)*1.12>width-14:
+                    return fallback()
+                frame(owner,x,ty,width,body_y+body_h+(levels-level)*inset-ty,
+                      "#FFFFFF" if level%2==0 else "#F0F5F8","#7B9AAA","zone")
+                text("n_"+owner+"_t0",x+7,ty+1.45*scale,labels[owner],scale,owner,bold=True,color=edge)
+        if each<30 or body_h<16:
             return fallback()
-        body_y = y+(0 if flat else head)
-        body_h = row_h - (6 if flat else head+13)
         row = []
         for owner, keys in sections:
             width = each*len(keys)+sep*(len(keys)-1)+(0 if flat else 16)
-            if not flat:
+            if not flat and not ancestors:
                 frame(owner,left,y,width,row_h-5,"#FFFFFF","#7B9AAA","zone")
                 if engine.width(labels[owner],scale)*1.12>width-16:
                     return fallback()
                 text("n_"+owner+"_t0",left+8,y+1.45*scale,labels[owner],scale,owner,bold=True,color=edge)
             for j,key in enumerate(keys):
-                x=left+(0 if flat else 8)+j*(each+sep)
+                x=positions[key] if ancestors else left+(0 if flat else 8)+j*(each+sep)
                 size=min(scale,each*.24)
                 fit=engine.fit(labels[key],size,(each-9)/1.13,body_h-6,min_pt=6)
                 if fit["overflow"]:

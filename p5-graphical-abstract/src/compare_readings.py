@@ -97,7 +97,8 @@ def render(model,profile,engine,constraints,materials,title):
     roles={e["id"]:e["kind"] for e in nodes}
     if len(questions)!=1 or any(roles[a]==roles[b] for a,b in edges):
         return fallback()
-    if sequence.comparison_issues(model,materials):
+    issues=sequence.comparison_issues(model,materials)
+    if any("failed_pair" not in i for i in issues):
         return fallback()
     data=_basis(model)
     if not data:
@@ -107,6 +108,14 @@ def render(model,profile,engine,constraints,materials,title):
     if w<260 or h<140:
         return fallback()
     chinese=any(re.search("[一-龥]",e["label"]) for e in nodes)
+    flagged={i["item"]:i for i in issues}
+    notices={
+        "comparison_wrong_arm":("组名不匹配","Unknown group"),
+        "comparison_context_mismatch":("实验条件不同","Different conditions"),
+        "comparison_unit_mismatch":("单位不可比","Incompatible units"),
+        "comparison_contradicts_readings":("方向与读数不符","Order conflicts with readings"),
+        "comparison_tied":("两组读数相同","Equal readings"),
+    }
     role_names=(["A  问题","B  方法与读数","C  结果","D  结论"] if chinese else
                 ["A  Question","B  Method & readings","C  Result","D  Conclusion"])
     colors=dict(question="#254F69",method="#007873",result="#8B4618",conclusion="#524081")
@@ -133,21 +142,31 @@ def render(model,profile,engine,constraints,materials,title):
     # A compact band records exactly the conditions shared by all measured arms.
     rows=data["readings"]
     total=len(rows)
+    # On dense sheets each measurement retains its own method, duration
+    # and condition. Use the standard per-arm cards if two lines cannot fit.
+    local_context=total>=5
     step=min(w/288,h/162,1.55)
     pad=8*step
     size=max(6,6.5*step)
     cursor=pad
-    context="共用条件" if chinese else "Shared conditions"
-    label("shared_title",cursor,pad+size,context,size,fill=colors["question"],strong=True)
-    cursor+=engine.width(context,size)*1.15+9
-    for note in data["shared"]:
-        label("shared_"+note["id"],cursor,pad+size,note["text"],size,note["id"])
-        cursor+=engine.width(note["text"],size)+12
-    if cursor>w-pad+12:
-        return fallback()
-    items.append(_line_item("context_rule",pad,pad+size+5,w-pad,pad+size+5,
-                            stroke="#B9C9D3",sw=.6,layer="legend"))
-    top=pad+size+11
+    if not local_context:
+        context="共用条件" if chinese else "Shared conditions"
+        label("shared_title",cursor,pad+size,context,size,fill=colors["question"],strong=True)
+        cursor+=engine.width(context,size)*1.15+9
+        for note in data["shared"]:
+            label("shared_"+note["id"],cursor,pad+size,note["text"],size,note["id"])
+            cursor+=engine.width(note["text"],size)+12
+        if cursor>w-pad+12:
+            return fallback()
+    mixed=any(r["main"]!=r["raw"] for r in rows)
+    if mixed:
+        guide="括号内为原始读数" if chinese else "Original readings in parentheses"
+        if (not local_context or engine.width(guide,size)<w*.225-pad) and cursor+engine.width(guide,size)<w-pad:
+            label("raw_legend",w-pad,pad+size,guide,size,fill=muted,anchor="end",layer="legend")
+    if not local_context:
+        items.append(_line_item("context_rule",pad,pad+size+5,w-pad,pad+size+5,
+                                stroke="#B9C9D3",sw=.6,layer="legend"))
+    top=pad if local_context else pad+size+11
     bottom=h-pad-11*step
     gap=16*step
     available=w-2*pad-gap*2
@@ -164,33 +183,34 @@ def render(model,profile,engine,constraints,materials,title):
     top=title_y+5
     row_gap=3*step
     row_h=(bottom-top-row_gap*(total-1))/total
-    if row_h<20*step:
+    if row_h<15*step or (local_context and row_h<26):
         return fallback()
     label("method_heading",x_m,title_y,role_names[1],size,fill=colors["method"],strong=True)
     method=data["procedure"]
     if method:
-        if engine.width(role_names[1],size)*1.1+engine.width(method[0][0],size)+7>m_w:
-            return fallback()
-        label("method_detail",x_m+m_w,title_y,method[0][0],size,method[0][1],muted,anchor="end")
+        if not local_context:
+            if engine.width(role_names[1],size)*1.1+engine.width(method[0][0],size)+7>m_w:
+                return fallback()
+            label("method_detail",x_m+m_w,title_y,method[0][0],size,method[0][1],muted,anchor="end")
         data["procedure"]=[dict(id=n["id"],source=n["source"],text=n["label"])
                            for n in model.get("abstract_notes",[]) if n["kind"]=="row_procedure"]
     left=x_m+5
     span=m_w-10
     data["axis_pt"]=[round(left,2),round(left+span,2)]
     # Measured decimal positions are aligned without splitting the source strings.
-    metric=min(9.3*step,row_h*.29)
-    if metric<6:
-        return fallback()
+    metric=max(6,min(9.3*step,row_h*.29))
     metric=round(metric,2)
     prefixes=[engine.width(r["main"].partition(".")[0].split()[0],metric) for r in rows]
     suffix=max((engine.width(r["main"],metric)-v)*1.14 for v,r in zip(prefixes,rows))
-    anchor=left+span-suffix-2
+    # In a dense comparison use a separate original-value column. Its width
+    # comes from the longest source string, never from the matching arm alone.
+    inline=mixed and (local_context or row_h<metric+size+10)
+    raw_size=min(size,metric) if inline else size
+    raw_space=max([engine.width("("+r["raw"]+")",raw_size) for r in rows if r["main"]!=r["raw"]] or [0])
+    anchor=left+span-suffix-2-(raw_space+6 if inline else 0)
     limit=min(anchor-max(prefixes)*1.12,
-              left+span-max([engine.width("("+r["raw"]+")",size) for r in rows if r["main"]!=r["raw"]] or [0]))
+              left+span-raw_space)
     if any(engine.width(r["label"],metric)*1.12>limit-left-5 for r in rows):
-        return fallback()
-    mixed=any(r["main"]!=r["raw"] for r in rows)
-    if mixed and row_h<metric+size+10:
         return fallback()
     axis_y=bottom+size+4
     lo=data["lower"]+" "+data["unit"]
@@ -204,12 +224,31 @@ def render(model,profile,engine,constraints,materials,title):
         y=top+j*(row_h+row_gap)
         card(key,x_m,y,m_w,row_h)
         position=y+row_h-5*step
-        value_y=y+.5*(row_h-8*step+metric-(size+1 if mixed else 0))
+        value_y=y+.5*(row_h-8*step+metric-(size+1 if mixed and not inline else 0))
+        if local_context:
+            value_y=y+metric+1.5
+            details=[(n["id"],n["label"]) for n in model.get("abstract_notes",[])
+                     if n["entity"]==key and n["kind"]=="row_procedure"]
+            details.extend((c["id"],note["text"]) for note in data["shared"]
+                           for c in note["contributors"] if c["entity"]==key)
+            note_size=max(6,min(size,row_h*.215))
+            baseline=value_y+1.2*metric*.2+note_size+1
+            position=y+row_h-3*step
+            if baseline+note_size*.2+1>position-2*step:
+                return fallback()
+            x=left
+            for ident,detail in details:
+                if x+engine.width(detail,note_size)>left+span:
+                    return fallback()
+                label("arm_"+ident,x,baseline,detail,note_size,ident,muted)
+                x+=engine.width(detail,note_size)+note_size*1.4
+            row["context_ids"]=[ident for ident,_ in details]
         label("n_"+key+"_t0",left,value_y,row["label"],metric,key,strong=True)
         label("common_"+row["id"],anchor-prefixes[j],value_y,row["main"],metric,
               row["id"],colors["method"],strong=True)
         if row["main"]!=row["raw"]:
-            label("raw_"+row["id"],left+span,value_y+size+metric*.31,"("+row["raw"]+")",size,
+            raw_y=value_y if inline else value_y+size+metric*.31
+            label("raw_"+row["id"],left+span,raw_y,"("+row["raw"]+")",raw_size,
                   row["id"],muted,anchor="end")
         row["y_pt"]=round(position,2)
         row["height_pt"]=round(3*step,2)
@@ -230,9 +269,37 @@ def render(model,profile,engine,constraints,materials,title):
         heading=role_names[sequence.ACTS.index(role)]
         if engine.width(heading,size)*1.12>width-7:
             return
-        text=engine.fit(node["label"],main,width-9,bottom-top,min_pt=6)
+        display=node["label"]
+        ordered=sequence._ordered_claim(display) if role in ("result","conclusion") else None
+        chain=ordered and len(ordered[1])>=2
+        lines=None
+        if key in flagged:
+            issue=flagged[key]
+            pair=issue["failed_pair"]
+            why=notices.get(issue["reason"],("缺少可比读数","Missing readings"))[0 if chinese else 1]
+            heading="待复核" if chinese else "Review"
+            display=(f"第{pair['index']}处比较" if chinese else f"Pair {pair['index']}") + " · " + why
+            if chinese:
+                lines=[pair["left"],"与"+pair["right"],why]
+        elif chain:
+            # Wrap only before a comparator so a multi-character arm name
+            # stays on a single line. Preserve the original operator glyphs.
+            lines=re.split(r"\s+(?=[＞＜＝<>≥≤=])|(?<![=<>])(?=[＞＜＝<>≥≤=])",display)
+            lines=[s.strip() for s in lines if s.strip()]
+        text=engine.fit(display,main,width-9,bottom-top,min_pt=6)
         if text["overflow"]:
             return
+        if lines and len(text["lines"])>1:
+            point=main
+            while point>6 and any(engine.width(s,point)>width-10 for s in lines):
+                point=max(6,point-.25)
+            if all(engine.width(s,point)<=width-10 for s in lines):
+                text=dict(lines=lines,size=point,height=point*1.28*len(lines))
+        elif role=="question" and len(text["lines"])==2 and re.fullmatch(r"[一-龥]+？",display):
+            split=len(display)//2
+            balanced=[display[:split],display[split:]]
+            if all(engine.width(s,text["size"])<=width-9 for s in balanced):
+                text["lines"]=balanced
         for i,line in enumerate(text["lines"][1:],1):
             prior=text["lines"][i-1]
             if line[:1] in "？？！。，" and len(prior)>2:
@@ -245,7 +312,7 @@ def render(model,profile,engine,constraints,materials,title):
                 return
             extras=[("适用范围" if chinese else "Scope",None)]+[(line,extra[1]) for line in more["lines"]]
         ranking=None
-        if role=="result" and total>=3 and not end:
+        if role=="result" and total>=3 and not end and key not in flagged and not chain:
             order=[next(r for r in rows if r["entity"]==k) for k in data["order"]]
             ranking=" > ".join(r["label"] for r in order)
             if (len({Decimal(r["value"]) for r in rows})==total and

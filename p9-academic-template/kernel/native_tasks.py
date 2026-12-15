@@ -359,7 +359,10 @@ def migrate(source, materials, constraints, work_dir):
             warn("animation_or_transition_not_transferred")
         for shape in page.shapes:
             if shape.is_placeholder and shape.placeholder_format.type in (PH.SLIDE_NUMBER, PH.FOOTER, PH.DATE):
-                continue
+                if (shape.placeholder_format.type!=PH.FOOTER or not shape.has_text_frame
+                        or not pptxout._is_source_note(shape.text) or shape._element.xpath(".//a:fld")):
+                    continue
+                row.setdefault("source_footnotes",[]).append(dict(shape_id=shape.shape_id,text=shape.text))
             if shape.has_text_frame:
                 for n,p in enumerate(shape.text_frame.paragraphs,1):
                     parts = pptxout._scientific_runs(p)
@@ -533,8 +536,15 @@ def verify_transfer(native, spec, report):
             actual = owner.click_action.target_slide if owner is not None else None
             ok = actual is not None and actual.slide_id==native.slides[link["target_page"]-1].slide_id
             checks[f"navigation_{link['shape_id']}"] = link["checked"] = ok
+        if layout.get("data_caption"):
+            caption = layout["data_caption"]
+            found = next((s for s in page.shapes if s.shape_id==caption["shape_id"]),None)
+            checks["data_caption"] = bool(found is not None and found.has_text_frame and
+                found.text==caption["text"] and pptxout._bounds(found)==caption["bounds_pt"])
         for obj in original.get("data_frames", []):
             saved = next((a for a in page.shapes if a.shape_id == obj.get("saved_id")), None)
+            checks[f"data_slot_{obj['id']}"] = bool(saved is not None and saved.is_placeholder and
+                saved.placeholder_format.idx==obj.get("saved_idx"))
             if obj["kind"]=="chart":
                 checks[f"chart_{obj['id']}"] = bool(saved is not None and saved.has_chart and
                     hashlib.sha256(saved.chart.part.blob).hexdigest()==obj["chart_sha256"] and
@@ -818,11 +828,27 @@ def verify_pdf(native, pdf_path, *, template_rows=None):
                 if template_rows[pos-1].get("interval_chart"):
                     _check_interval(page,template_rows[pos-1],spans)
                 samples = rows[-1]["hans_fonts"] = []
-                for entry in template_rows[pos-1].get("filled", []):
+                entries = list(template_rows[pos-1].get("filled", []))
+                caption = template_rows[pos-1].get("data_caption")
+                if caption:
+                    x,y,w,h = caption["bounds_pt"]
+                    local = canonical("".join(sp["text"] for sp,b in zip(spans,boxes)
+                        if x-2<=(b.x0+b.x1)/2<=x+w+2 and y-2<=(b.y0+b.y1)/2<=y+h+2))
+                    caption["pdf_checked"] = canonical(caption["text"]) in local
+                    if not caption["pdf_checked"]:
+                        issues.append(dict(reason="data_caption_outside_band",shape=caption["name"],
+                                           bounds=caption["bounds_pt"]))
+                    entries.append(caption)
+                for entry in entries:
                     info = entry.get("hans")
                     if not info:
                         continue
-                    slot = page.placeholders[entry["idx"]]
+                    if entry is caption:
+                        slot = next((s for s in page.shapes if s.shape_id==caption["shape_id"]),None)
+                        if slot is None or not slot.has_text_frame:
+                            continue
+                    else:
+                        slot = page.placeholders[entry["idx"]]
                     box = pptxout._bounds(slot)
                     letters, faces = [], []
                     for sp, bounds in zip(spans, boxes):
@@ -844,7 +870,7 @@ def verify_pdf(native, pdf_path, *, template_rows=None):
                         if offset >= 0:
                             start = offset + len(key)
                             seen = sorted(set(faces[offset:start]))
-                        samples.append(dict(field=info["source"], role=entry["field"], idx=entry["idx"],
+                        samples.append(dict(field=info["source"], role=entry["field"], idx=entry.get("idx"),
                                             paragraph=n, text=original, requested=info["requested"], pdf_fonts=seen))
     return rows
 

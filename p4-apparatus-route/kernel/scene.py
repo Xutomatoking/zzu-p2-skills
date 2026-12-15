@@ -547,6 +547,11 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             x, y = margin, h-margin-1.5
             keys = [("flows_to","Solid arrow = material flow","Material flow","arrow"),
                     ("signal","Dashed open arrow = signal","Signal","open")]
+            from .sequence import chinese_route
+            zh_route = chinese_route(cim)
+            if zh_route:
+                keys = [("flows_to","实线为物料流向","物料流向","arrow"),
+                        ("signal","虚线为信号方向","信号方向","open")]
             wide = sum(engine.width(label,note_size)+40 for k,label,_,_ in keys if k in used)
             for k,label,brief,head in keys:
                 if k not in used:
@@ -564,6 +569,11 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                 items.extend(symbols)
                 items.append(_text_item(key+"_name",x+27,y,label,note_size,fill="#344F60",layer="legend"))
                 x+=engine.width(label,note_size)+40
+            if zh_route and any(r.get("from_port") for r in cim["relations"]):
+                for explanation in ("R 为线路编号，出、入后为原端口号","出、入后为端口号"):
+                    if x+engine.width(explanation,note_size)<w-margin:
+                        items.append(_text_item("port_notation",x,y,explanation,note_size,fill="#344F60",layer="legend"))
+                        break
         else:
             items.append(_text_item("footnote", margin, h - margin - 1.5, foot,
                                     note_size, fill=MUTED, layer="footnote"))

@@ -11,7 +11,7 @@ description: 在学术汇报必须适配已有 PPTX 母版或单位模板时使�
 
 ## 最短执行路径
 
-先分清原稿 `constraints.source_deck` 与模板 `constraints.template`。套版时按页填写 `constraints.layouts`，优先选择有足量图片位或通用内容位的版式。直接迁移时请勿传入 `--cim`。逐页核对 `template_report.json` 的图片、科学符号上下标、链接及母版占位符。图形不得因换模板擅自改值或更新图例。
+先分清原稿 `constraints.source_deck` 与模板 `constraints.template`。套版时按页填写 `constraints.layouts`，优先选择有足量图片位或通用内容位的版式。直接迁移时请勿传入 `--cim`。逐页核对 `template_report.json` 的图片、科学符号上下标、链接及母版占位符。原生图表和表格按类型匹配专用占位符，通用栏位也可承载数据。用 `data_caption` 检查与数据共用栏位的短说明，用 `migration.pages[].saved_checks` 查原图表和表格是否实际写入。图形不得因换模板擅自改值或更新图例。
 
 ```bash
 python3 /skills/weekly-skill/src/reproduce.py --input /input --work /app/work --out /app/output
@@ -61,7 +61,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 先读取原页标题、普通正文框、讲稿和逐页无裁剪、无旋转的内嵌图片，再在模板中按原序建页。标题与正文继承目标占位符，备注追加定位和讲解提示。未指定布局时按槽位选择。版式只有标题坐标但缺少尺寸时，标题采用左上对齐并关闭换行，报告记录回退。完整原图按比例装入图片位。原稿页数与指定页数冲突时保留原页并提示复核。
 
-检查 `template_report.migration.pages` 的原页 ID、原稿定位、原图摘要、逐段 `material_matches` 和成稿回读 `saved_checks`。原稿引文只证明转录内容。另有论文时逐段查原文，找不到原句的正文登记警告；没有独立材料时无法确认研究结论。查看 `warnings` 并复核包含裁剪图、外链图表、非网页链接表格、组合对象或动画的页面，这些对象不做完整迁移。富文本样式、超链接、母版装饰与原稿脚注不保证迁移。复杂页面请单独规划，必要时附上核验过的逐页模型。
+检查 `template_report.migration.pages` 的原页 ID、原稿定位、原图摘要、逐段 `material_matches` 和成稿回读 `saved_checks`。原稿引文只证明转录内容。另有论文时逐段查原文，找不到原句的正文登记警告；没有独立材料时无法确认研究结论。查看 `warnings` 并复核包含裁剪图、外链图表、非网页链接表格、组合对象或动画的页面，这些对象不做完整迁移。富文本样式、超链接、母版装饰和含动态域的原稿脚注需另行检查。复杂页面请单独规划，必要时附上核验过的逐页模型。
 
 原生渲染后，检查 `export_checks.pdf.native_text_audit[].missing` 定位疑似裁切或缺字的静态段落。包含动态字段的段落需手动复核。对照 PDF 与可编辑稿逐页检查标点孤行、图例、遮挡、留白和字体，文本匹配不代表排版无误。
 
@@ -76,7 +76,9 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 ## 表格和图表并列迁移
 
-原稿使用标题框，另放原生表格及带单个内嵌 XLSX 的原生图表。例如将两个对象放在同页左右两侧，在 constraints.layouts 为该页指定带两个通用内容占位符的版式。迁移按左边距排序，逐栏填充。正文额外占用内容槽。原表格保留单元格和样式，按栏宽同比分配列宽。图表重建内嵌工作簿关系，使用目标主题，未设置的空图例默认置底。
+原稿使用标题框，另放原生表格及带单个内嵌 XLSX 的原生图表。例如将两个对象放在同页左右两侧，在 constraints.layouts 为该页指定带两个通用内容占位符的版式。优先匹配目标版式的图表位和表格位，通用栏位按原稿从左到右填充。正文有独立栏位时仍填入原生占位符。原表格保留单元格和样式，按栏宽同比分配列宽。图表重建内嵌工作簿关系，使用目标主题，未设置的空图例默认置底。
+
+只有数据栏位时，可在同一排顶边和高度一致的栏内留出一条可编辑文字区。普通短说明在上，带“来源”“数据来源”“注”“Source”或“Note”等明确前缀及冒号的来源说明在下。原稿页脚占位符只读取有上述标记且不含动态域的文字，目标模板的机构页脚单独保留。在 `adjustments` 查内容区调整前后的边界，在 `data_caption` 查实际文本框和原生 PDF 文字位置的 `pdf_checked`。说明过长、表格过高或位置不兼容时，请检查回退记录和原生对象数量，改用留有独立正文栏的版式。
 
 检查 template_report.slides[].filled 的原始与成稿 ID、占位符索引、边界。migration.pages[].saved_checks 核对原表文字、成稿图表 XML 与工作簿摘要。缺槽、表高超限、额外外部关系等会提示复核；先换用足够栏位的版式再重跑。还需手动检查 PDF 中的字号、表格换行、坐标与数据标签。仅核实迁移一致性，不能证明实验值本身正确。
 

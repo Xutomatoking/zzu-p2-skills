@@ -134,15 +134,41 @@ def table_link_targets(shape):
     return targets
 
 
-def transfer(spec, slide, bodies, body, row):
-    items = spec.get("data_frames",[])
+def data_slots(items, slots, bodies, reserve_text=False):
+    """Use dedicated chart and table wells before borrowing general content wells."""
+    from pptx.enum.shapes import PP_PLACEHOLDER as PH
+    dedicated = {"chart": PH.CHART, "table": PH.TABLE}
+    pools = {key:[s for s in slots if s.placeholder_format.type==typ] for key,typ in dedicated.items()}
+    plan = []
     for item in items:
-        if len(bodies) <= int(bool(body)):
+        pool = pools[item["kind"]]
+        plan.append(pool.pop(0) if pool else None)
+    objects = [s for s in bodies if s.placeholder_format.type==PH.OBJECT]
+    # Keep the original secondary body-well path for templates with no
+    # object placeholders, prioritising actual object slots whenever present.
+    secondary = [s for s in bodies if s.placeholder_format.type!=PH.OBJECT]
+    if reserve_text:
+        if secondary:
+            secondary = secondary[1:]
+        else:
+            objects = objects[1:]
+    objects.extend(secondary)
+    for n,slot in enumerate(plan):
+        if slot is None and objects:
+            plan[n] = objects.pop(0)
+    return plan
+
+
+def transfer(spec, slide, bodies, plan, row):
+    for item,slot in zip(spec["data_frames"],plan):
+        if slot is None:
             row["fallbacks"].append(dict(field=item["kind"],reason="missing_content_slot"))
             continue
-        slot = bodies.pop(int(bool(body)))
+        if slot in bodies:
+            bodies.remove(slot)
         x,y,w,h = slot.left, slot.top, slot.width, slot.height
         if x is None or y is None or not all((w,h)):
+            row["fallbacks"].append(dict(field=item["kind"],reason="missing_content_slot"))
             continue
         clone = etree.fromstring(item["xml"].encode())
         ident = slide.shapes._next_shape_id
@@ -176,6 +202,7 @@ def transfer(spec, slide, bodies, body, row):
             h = shape.height
         shape.left,shape.top,shape.width,shape.height = x,y,w,h
         item["saved_id"] = ident
+        item["saved_idx"] = slot.placeholder_format.idx
         row["filled"].append(dict(idx=slot.placeholder_format.idx,field=item["kind"],name=shape.name,
             original_id=item["id"],shape_id=ident,bounds_pt=[round(int(v)/12700,2) for v in (x,y,w,h)]))
 

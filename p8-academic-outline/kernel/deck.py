@@ -47,6 +47,7 @@ def load_spec(work_dir: str, materials: dict, constraints: dict, profile: dict,
     return rules_spec(materials, constraints, profile)
 
 
+_CI_LABEL = r"(?:\bCI\b|\bconfidence\s+interval\b|置信区间)"
 _SIDE_RESULT = re.compile(r"探索性|次要(?:结局|指标|终点)|exploratory|secondary (?:outcome|endpoint)", re.I)
 _EXPENSE = re.compile(r"投入|工时|预算|成本|工作量|workload|staff time|cost|budget|expenses?", re.I)
 
@@ -77,7 +78,7 @@ def _discussion(claim, role):
         ("context", r"whether|是否", "Which outcome would answer this question?", "用哪个指标检验这一问题？"),
         ("method", r"random|assign|分组|分配", "What was assigned, and what was measured?", "分配单位与观测单位是否一致？"),
         ("method", r"calibrat|校准", "How sensitive is the comparison to the reference standard?", "改变校准基准会怎样影响比较？"),
-        ("result", r"置信区间|\bCI\b", "Which effects remain consistent with the interval?", "区间允许哪些方向和幅度的差异？"),
+        ("result", _CI_LABEL, "Which effects remain consistent with the interval?", "区间允许哪些方向和幅度的差异？"),
         ("limit", r"only|仅|不宜推广", "Where would this finding need independent validation?", "推广到哪些场景还要重新验证？")]
     for target,pattern,en,zh in prompts:
         if role == target and re.search(pattern, claim, re.I):
@@ -276,7 +277,7 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
                     sentence={"text": s, "locator": blk["locator"]}
                     # A result with its own uncertainty belongs to a separate
                     # claim even when a text export merged the whole paragraph.
-                    if prose and re.search(r"\bp\s*[=<>≤≥]\s*0?\.\d+|\d+(?:\.\d+)?%\s*(?:CI|置信区间)",s,re.I) and not _cited_report(s):
+                    if prose and re.search(rf"\bp\s*[=<>≤≥]\s*0?\.\d+|\d+(?:\.\d+)?[%％]\s*{_CI_LABEL}",s,re.I) and not _cited_report(s):
                         sentence["standalone_result"]=True
                     sents.append(sentence)
     target = int(constraints.get("slide_count") or 10)
@@ -422,7 +423,7 @@ def rules_spec(materials: dict, constraints: dict, profile: dict) -> dict:
                 question = "分配单位和分析单位是否一致？"
             if role == "limit":
                 question = "哪些人群或场景还需要独立验证？"
-            if role == "result" and re.search(r"置信区间|\bCI\b", claim, re.I):
+            if role == "result" and re.search(_CI_LABEL, claim, re.I):
                 instruction = "先读出估计值和单位，再说明区间两端允许的效应。"
                 question = "区间能排除对实际应用有影响的差异吗？"
             if role=="result" and (re.search(r"no (?:statistically )?significant difference|无显著差异|差异不显著",claim,re.I)
@@ -1219,30 +1220,74 @@ def _slide_items(slide, idx, profile, metrics, canvas, figure, history, contrast
 
 
 def _interval_difference(text):
-    """A single complete CI for a reported *difference*. No sign, direction or unit inference."""
-    number = r"[+−-]?\d+(?:\.\d+)?"
-    lead = r"(?:\bdifference\s+(?:(?:was|is|of)\s+|[=:]\s*)?|差值(?:为|是|[=:：])?)"
-    pattern = (lead + rf"\s*({number})\s*([A-Za-z%µμ°℃]+|个百分点|秒|分钟|天|毫米|厘米|分)"
-               r"\s*[（(]\s*(\d{2}(?:\.\d+)?)\s*%\s*(?:CI\b|置信区间)\s*[:：]?\s*"
-               rf"({number})\s*(?:to|至|,|，|–)\s*({number})\s*([A-Za-z%µμ°℃]+|个百分点|秒|分钟|天|毫米|厘米|分)?"
-               r"\s*(?=[）)]|[,，;；]\s*[Pp]\s*[=<>])")
-    match = re.search(pattern,text,re.I)
-    if (not match or len(re.findall(r"\bCI\b|置信区间",text,re.I))!=1
-            or re.search(r"relative|ratio|logarithm|odds|fold|hazard|posterior|predict(?:ion|ive)|exploratory|"
-                         r"secondary|prior study|previously|subgroup|相对|比率|对数|风险比|后验|预测|探索性|次要|亚组|既往",text,re.I)
-            or len(re.findall(r"\bdifference\b|差值",text,re.I))!=1):
+    """Read one reported difference with matching units and a complete confidence interval."""
+    if (len(re.findall(r"\bdifference\b|差值",text,re.I))!=1 or
+            len(re.findall(_CI_LABEL,text,re.I))!=1 or _cited_report(text) or
+            re.search(r"\b(?:relative|ratios?|log(?:arithm(?:ic)?)?|odds|fold|hazard|RR|HR|OR|AOR|CIs|"
+                      r"confidence intervals|another outcome|another result|another analysis|second outcome|"
+                      r"posterior|prediction|predictive|credible|exploratory|secondary|subgroup|"
+                      r"prior|previous(?:ly)?|planned|hypothetical|simulated|post[- ]hoc|sensitivity analysis|"
+                      r"target(?:ed)?|power calculation|prospective estimate|protocol|expected|would|will)\b|"
+                      r"相对|比率|对数|风险比|比值|倍数|后验|预测|探索性|次要|亚组|既往|模拟|敏感性分析|事后分析|"
+                      r"另(?:一项|一)?(?:指标|结果|结局)|风险率|可信区间|计划|预期|假定|拟采用",
+                      text,re.I)):
         return None
-    point,unit,level,low,high,upper_unit = match.groups()
-    if upper_unit and upper_unit!=unit:
+    number = r"[+−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+    unit = r"(?:[A-Za-z%µμ°℃]+|个百分点|毫秒|秒|分钟|小时|天|毫米|厘米|米|千克|克|分)"
+    lead = r"(?:\bdifference\b\s*(?:(?:was|is|of)\b|[=:：])?|差值\s*(?:为|是|[=:：])?)"
+    # One-to-one substitutions keep source offsets intact. Preserve zeroes and explicit signs.
+    normalized = text.translate(str.maketrans("＋－％＝","+−%="))
+    pattern = (lead + rf"\s*({number})\s*({unit})\s*([（(,，;；])\s*"
+               rf"([0-9]{{2}}(?:\.[0-9]+)?)\s*%\s*{_CI_LABEL}\s*[:：=,，]?\s*"
+               rf"([\[［（(])?\s*({number})\s*({unit})?\s*(?:to|至|,|，|–)\s*"
+               rf"({number})\s*({unit})?")
+    m = re.search(pattern,normalized,re.I)
+    if not m:
         return None
-    if max(map(len,(point,low,high)))>9 or len(unit)>10 or not 0<float(level)<100:
+    point,units,outer,level,inner,low,u1,high,u2 = m.groups()
+    if units.casefold() in {"and","or","to","vs","at","for","than","with","was","is","from","in","of","the"}:
         return None
-    values = [float(t.replace("−","-")) for t in (low,point,high)]
-    a,b,c = values
+    if (u1 and (u1!=units or not u2)) or (u2 and u2!=units):
+        return None
+    closing = {"(":")","（":"）","[":"]","［":"］"}
+    end = m.end()
+    if inner:
+        close = re.match(r"\s*"+re.escape(closing[inner]),normalized[end:])
+        if not close:
+            return None
+        end += close.end()
+        # A unit following the whole bracket applies to both bounds.
+        suffix = re.match(rf"\s*({unit})",normalized[end:])
+        if suffix:
+            if u1 or u2 or suffix[1]!=units:
+                return None
+            end += suffix.end()
+    p_value = r"[,，;；]\s*[Pp]\s*[=<>≤≥]\s*(?:0?\.\d+|0|1(?:\.0+)?)"
+    p_inside = False
+    if outer in closing:
+        close = re.match(rf"\s*({p_value}\s*)?"+re.escape(closing[outer]),normalized[end:])
+        if not close:
+            return None
+        p_inside = bool(close[1])
+        end += close.end()
+    # A second observation, unmatched delimiter, or unfinished range cannot share the chart.
+    tail = normalized[end:].strip()
+    if tail and tail[0] not in ".,，;；。!！?？":
+        return None
+    if not p_inside:
+        tail = re.sub(rf"^{p_value}(?=$|[.,，;；。!！?？])","",tail)
+    outside = _PAPER_REFERENCE.sub("",normalized[:m.start()]+" "+tail)
+    if (re.search(r"\d",outside) or re.search(r"[\[\]［］()（）]",tail)
+            or re.search(r"[,，;；]\s*(?:[Pp]\s*[=<>≤≥]?\s*)?$",tail)
+            or re.search(r"^[.。!?！？]\s*\S",tail)):
+        return None
+    if max(map(len,(point,low,high)))>9 or len(units)>10 or not 0<float(level)<100:
+        return None
+    a,b,c = [float(t.replace("−","-")) for t in (low,point,high)]
     if not (a<0<c and a<b<c):
         return None
-    return dict(estimate=point,unit=unit,confidence=level+"%",lower=low,upper=high,
-                start=match.start(),end=match.end(),criterion="lower < 0 < upper",
+    return dict(estimate=point,unit=units,confidence=level+"%",lower=low,upper=high,
+                start=m.start(),end=end,criterion="lower < 0 < upper",
                 chart_safe=min(abs(a),abs(b),c,b-a,c-b) >= .11*(c-a))
 
 
@@ -2522,6 +2567,12 @@ def _talk_role(sentence):
     if _priority(sentence) == 3 or _RESEARCH_QUESTION.search(sentence) or re.search(
             r"\b(?:earlier|prior|previous) (?:review|meta-analysis)\b",sentence,re.I):
         return "context"
+    # A labelled numeric estimate may have no verb ("difference=...").
+    # Do not promote a methods sentence that merely mentions a confidence interval.
+    if (re.search(r"\bconfidence\s+interval\b",sentence,re.I) and
+            re.search(r"(?:\bdifference\b|差值)\s*(?:(?:is|of|was)\s+|[:=＝：为是]\s*)?[+＋−－-]?(?:\.\d|\d)",sentence,re.I)
+            and not re.search(r"\b(?:defined|planned|target|power calculation|will|would)\b",sentence,re.I)):
+        return "result"
     for role, pattern in (
             ("method", r"\b(?:primary|secondary) (?:outcome|endpoint) (?:was|is|were|are) (?:defined|measured|assessed)\b"),
             ("result", r"\b(?:(?:primary|secondary) (?:results?|outcomes?|endpoints?)|exploratory (?:subgroup|analysis|results?))\b.{0,60}\b(?:showed|demonstrated|revealed|found|reported|was|were|increased|decreased)\b"),
@@ -2816,7 +2867,7 @@ def _outline_spec(materials, constraints, authored=None, brief=""):
         if board and not authored and any(narrative_role(c["claim"]).startswith("resource") for c in chosen):
             s["decision_brief"] = True
         why, question = prompts[role]
-        if role == "result" and re.search(r"\bCI\b|置信区间", s["claim"], re.I):
+        if role == "result" and re.search(_CI_LABEL, s["claim"], re.I):
             why, question = (("解释主要结局的估计值与不确定性", "区间允许哪些效应，能排除有意义的差异吗？")
                              if specialist else ("判断主要结果能支持多强的结论", "现有结果足以支持推广吗？"))
         if role == "method" and re.search(r"分配|分组|assign|randomi[sz]", s["claim"], re.I):

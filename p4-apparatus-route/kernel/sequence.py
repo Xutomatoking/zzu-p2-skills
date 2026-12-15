@@ -63,9 +63,63 @@ def _passage_links(line, known=()):
     raise InputIssue("constraint_conflict","未定位完整流向与类型，请逐句核对："+line[:100])
 
 
-def _connections(line, known):
+_WIRE_HEADING = re.compile(
+    r"(?:#{1,6}\s*)?(物料|回流|信号|material|return|signal)(?:连接|线路|管路|线|段|\s+(?:lines?|connections?|flow))?\s*[:：]?",re.I)
+_WIRE_MARKER = re.compile(r"^(?:[-*•]\s+|\d+(?:[、)]\s*|\.\s+))")
+_WIRE_TYPE = re.compile(r"(物料|回流|信号|material|return|signal)\s*[:：]\s*(.+)",re.I)
+_WIRE_KIND = {"material":"物料","return":"回流","signal":"信号"}
+
+
+def _wire_expression(line, section):
+    """A section can type a listed connection. Endpoint roles never imply a return."""
+    raw = _WIRE_MARKER.sub("",line)
+    typed = _WIRE_TYPE.fullmatch(raw)
+    prefix = typed[1].lower() if typed else ""
+    kind = _WIRE_KIND.get(prefix,prefix)
+    body = typed[2] if typed else raw
+    if not re.search(r"→|->|接至|接入|连接至|接到",body):
+        if section and re.search(r"[\[\]【】]|接线|输出端|输入端",body):
+            raise InputIssue("constraint_conflict","分组接线缺少完整方向："+line[:100])
+        return raw, None
+    if section and kind and kind!=section[0]:
+        raise InputIssue("constraint_conflict","本条流类型与所在分组不一致，请核对："+line[:100])
+    inherited = section if not kind else None
+    if inherited:
+        kind = inherited[0]
+    if inherited and re.search(r"若|假设|拟|待确认|断开|禁止|可能|也许|是否|不得|未接|不接|断路|不应|建议|原计划|取消|[?？]",body):
+        raise InputIssue("constraint_conflict","分组接线含推测、否定或未确认描述："+line[:100])
+    # Read explicit, paired prose sockets directly. Keep their literal line
+    # as evidence. Missing labels or ambiguous directions must not become names.
+    if re.search(r"接至|接入|连接至|接到",body) or re.search(r"的(?:出水口|出口|回流口|信号输出端|输出端)",body):
+        if re.search(r"不|未|断开|禁止|可能|拟|是否|若|可选|暂|没有|原计划|建议|拟定|取消|[?？]|或|视情况|如果|待确认",body):
+            raise InputIssue("constraint_conflict","接线含推测、否定或未确认描述："+line[:100])
+        pair = re.split(r"\s*(?:→|->|连接至|接至|接入|接到)\s*", body)
+        if len(pair)!=2:
+            raise InputIssue("constraint_conflict","带接口的接线说明请逐线列出："+line[:100])
+        if not any(re.search(r"[\[\]【】]",p) for p in pair):
+            name = r"([\w一-龥.\- ]{1,60}?)\s*的\s*"
+            socket = r"\s*([A-Za-z0-9][A-Za-z0-9_.+\-]{0,23})"
+            a = re.fullmatch(name+r"(出水口|出液口|出口|回流口|信号输出端|输出端|输出口)"+socket,pair[0])
+            b = re.fullmatch(name+r"(进水口|进液口|入口|回水口|回流入口|信号输入端|输入端|输入口)"+socket,pair[1])
+            if not a or not b:
+                raise InputIssue("constraint_conflict","连接需要明确的设备、源口和目标口："+line[:100])
+            signal = any(m[2].startswith("信号") for m in (a,b))
+            water = any(re.search("水|液|回流",m[2]) for m in (a,b))
+            if (signal and (water or kind in ("物料","回流"))) or (water and kind=="信号"):
+                raise InputIssue("constraint_conflict","接口名称和流类型冲突："+line[:100])
+            if not kind and signal:
+                kind="信号"
+            pair=[f"{m[1].strip()}[{m[3]}]" for m in (a,b)]
+        body=" → ".join(pair)
+    if not kind:
+        raise InputIssue("constraint_conflict","请在本行或分组标题标明物料、回流或信号："+line[:100])
+    return kind+"："+body, inherited[1] if inherited else None
+
+
+def _connections(line, known, section=None):
     """Split a *pair* of explicit socket references before assigning device identities."""
-    links = _passage_links(line, known)
+    assertion, context = _wire_expression(line,section)
+    links = _passage_links(assertion, known)
     if not links:
         return []
     refs = []
@@ -84,6 +138,9 @@ def _connections(line, known):
             raise InputIssue("constraint_conflict", "端口号为空、过长或含有歧义符号。")
         refs.append((pair[0][1].strip(), pair[1][1].strip(), kind, back,
                      dict(from_port=out, to_port=inp)))
+    if context:
+        for *_,details in refs:
+            details["flow_context"] = context
     return refs
 
 
@@ -96,8 +153,8 @@ def _route_parameters(model, materials):
                          r"flow rate|pressure|temperature|voltage|current|frequency|delay|power|volume)"
                          r"\s*(?:为|是|=|is\s+|was\s+)\s*" + quantity + r"\s*" + unit, re.I)
     readings = {}
-    for line, loc in _route_sentences(materials):
-        m = pattern.fullmatch(line)
+    for line, loc, _ in _route_sentences(materials):
+        m = pattern.fullmatch(_WIRE_MARKER.sub("",line))
         if not m or m[1].strip() not in known:
             continue
         key = known[m[1].strip()], m[2]
@@ -120,21 +177,36 @@ def _route_sentences(materials):
     for source in materials["sources"]:
         if source["kind"] not in ("text", "pdf", "docx", "xml"):
             continue
+        section=None
         for block in source["blocks"]:
             # Device identifiers frequently end in digits (e.g. P-02.). A
             # decimal point is followed by a digit, not a sentence boundary.
-            for line in re.split(r"[\n;；。]|\.(?=\s|$)", block["text"]):
-                if line.strip():
-                    yield line.strip(), block["locator"]
+            for row in block["text"].splitlines():
+                marker=_WIRE_MARKER.match(row.strip())
+                start=marker.end() if marker else 0
+                parts=re.split(r"[;；。]|\.(?=\s|$)",row.strip()[start:])
+                if marker:
+                    parts[0]=marker[0]+parts[0]
+                for line in map(str.strip,parts):
+                    if not line:
+                        continue
+                    header = _WIRE_HEADING.fullmatch(line)
+                    if header:
+                        token = header[1].lower()
+                        section=(_WIRE_KIND.get(token,token),evidence.find(line,materials,prefer=block["locator"],min_len=1))
+                        continue
+                    if not re.search(r"→|->|接至|接入|连接至|接到|[\[\]【】]|输入端|输出端",line):
+                        section=None
+                    yield line, block["locator"], section
 
 
 def _supplement_route(model, materials):
     """Keep row identities and order. Only add independently documented links."""
     devices = {e.get("device_id", e["label"]): e for e in model["entities"]}
     edges = model["relations"]
-    for line, locator in _route_sentences(materials):
+    for line, locator, section in _route_sentences(materials):
         try:
-            links = _connections(line, devices)
+            links = _connections(line, devices, section)
         except InputIssue as issue:
             model["meta"].setdefault("route_conflicts", []).append(dict(
                 item="route", reason=str(issue), source=evidence.find(line, materials, prefer=locator, min_len=1)))
@@ -152,7 +224,7 @@ def _supplement_route(model, materials):
             existing = [r for r in edges if r["src"] == src["id"] and r["dst"] == dst["id"]]
             if existing:
                 if any(r["type"] == kind and bool(r.get("feedback")) == back and
-                       all(r.get(k)==v for k,v in ports.items()) for r in existing):
+                       all(r.get(k)==v for k,v in ports.items() if k!="flow_context") for r in existing):
                     continue
                 reason = "补充连接的流类型或回流标记与已有连接冲突"
                 break
@@ -176,11 +248,13 @@ def text_route(materials):
     """Retain the actual sentence even when arrow notation and prose coexist."""
     model = cim.empty()
     labels, edges, returns = {}, [], []
-    for line, locator in _route_sentences(materials):
-        links = _connections(line, labels)
+    source_order = {}
+    for line, locator, section in _route_sentences(materials):
+        links = _connections(line, labels, section)
         if not links:
             continue
         anchor = evidence.find(line, materials, prefer=locator, min_len=1)
+        source_order[id(anchor)]=len(source_order)
         for start,end,kind,back,ports in links:
             for name in (start,end):
                 if (not name or len(name)>64 or
@@ -209,6 +283,12 @@ def text_route(materials):
             raise InputIssue("constraint_conflict","回流与已列连接重复。")
         model["relations"].append(dict(id=f"R{len(model['relations'])+1}",src=ids[start],dst=ids[end],
                                        type=kind,feedback=True,evidence=anchor,**ports))
+    # A numbered connection sheet often records a return before the readout.
+    # Keep the original line order even though routing places returns last.
+    if any(r.get("flow_context") for r in model["relations"]):
+        model["relations"].sort(key=lambda r:source_order[id(r["evidence"])])
+        for idx, edge in enumerate(model["relations"],1):
+            edge["id"]=f"R{idx}"
     occupied, pairs = set(), {}
     for r in model["relations"]:
         pair = r["src"], r["dst"]
@@ -819,6 +899,8 @@ def step_sequence(model):
               "evidence": r.get("evidence")} for r in model["relations"]]
     order = {step["id"]: i for i, step in enumerate(steps)}
     for link, relation in zip(links, model["relations"]):
+        if relation.get("flow_context"):
+            link["flow_context"]=relation["flow_context"]
         if relation.get("feedback"):
             link["feedback"] = True
         if relation.get("from_port"):
@@ -884,6 +966,13 @@ def step_sequence(model):
             "topology": ("linear" if chain and not returns else "branched") if continuous else "invalid"}
 
 
+def chinese_route(model):
+    """Localize generated prose keys only. Preserve every original socket identifier."""
+    names=[e.get("label","") for e in model.get("entities",[])]
+    return bool(model.get("meta",{}).get("derived_order") and names and
+                sum(bool(re.search(r"[一-鿿]",n)) for n in names)>len(names)/2)
+
+
 def read_wiring(svg_path, model):
     """Check exported arrows, socket text and order, separately on every device."""
     import xml.etree.ElementTree as ET
@@ -918,7 +1007,11 @@ def read_wiring(svg_path, model):
                 texts = sorted((el for k,el in elements.items() if k.startswith("n_"+eid+"_q")
                                 and el.get("data-cim")==rid), key=lambda t:float(t.get("y")))
                 words = " ".join(t.text or "" for t in texts)
-                ok &= words == f"{rid} {role} {edge[port]}"
+                if chinese_route(model):
+                    expected = "出" if side=="src" else "入"
+                else:
+                    expected = role
+                ok &= words == f"{rid} {expected} {edge[port]}"
                 if texts:
                     labels.setdefault((eid,role),[]).append(dict(
                         id=rid, socket=edge[port], tip=[a,b], baseline=float(texts[0].get("y"))))
@@ -942,7 +1035,7 @@ def row_facts(model):
         return (anchor or {}).get("locator"), (anchor or {}).get("quote")
 
     nodes = [(e["label"],e.get("device_id"),e.get("downstream_status"),origin(e.get("downstream_evidence")), e["kind"], e.get("order"), e.get("footprint"), e.get("phase_id"), e.get("phase"), origin(e.get("source"))) for e in model["entities"]]
-    links = [(labels.get(r["src"]), labels.get(r["dst"]), r["type"], bool(r.get("feedback")), r.get("from_port"), r.get("to_port"), origin(r.get("evidence")))
+    links = [(labels.get(r["src"]), labels.get(r["dst"]), r["type"], bool(r.get("feedback")), r.get("from_port"), r.get("to_port"), origin(r.get("evidence")),origin(r.get("flow_context")))
              for r in model["relations"]]
     values = [(labels.get(n.get("entity")), n["value"], n["unit"], n.get("role"), n.get("parameter"), origin(n.get("source")))
               for n in model["numerics"]]
@@ -1316,6 +1409,8 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         for r in relations:
             if r.get("from_port"):
                 for key,direction,port in (("src","OUT","from_port"),("dst","IN","to_port")):
+                    if chinese_route(model):
+                        direction = {"OUT":"出", "IN":"入"}[direction]
                     quantities.setdefault(r[key],[]).append((r["id"],f"{r['id']} {direction} {r[port]}"))
         for n in model.get("numerics",[]):
             if n.get("role")=="parameter":
@@ -1411,7 +1506,8 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         for e, plan, height in zip(group, plans, heights):
             eid = e["id"]
             nodes[eid] = {"id": "n_" + eid, "cim": eid, "kind": e["kind"], "label": e["label"],
-                          "heading": (("Node " if model.get("meta", {}).get("derived_order") else
+                          "heading": (("节点 " if chinese_route(model) else
+                                      "Node " if model.get("meta", {}).get("derived_order") else
                                       "Record " if parallel and e.get("device_id") else
                                       "ID " if parallel else "Step ") +
                                       str(e["order"])) if route else

@@ -11,6 +11,8 @@ description: 在收到现有学术 PPTX 和逐页修改要求时使用。按原�
 
 ## 最短执行路径
 
+先区分页面正文与讲者备注。收到原 PPTX 和普通文字工单时可直接运行。中英文页码都指原稿，完整内容放在成对引号内。例如“第2页备注中，将「观察期共计四周」缩短为「观察期四周」。”英文可写 On slide 2, shorten "The mean was 12 mm." to "Mean 12 mm." 或 Slide 2 speaker notes: bold "Scope". 每条明确写出页码。只需局部修改时，可另起一句“不要改动其他页面。”核对 edit_log.json 的原页、修改位置、未触及页面和拒绝记录。含否定操作、条件、排除范围或无法唯一定位时，核实后改用下文的结构化工单。
+
 逐项精简前，先核对数字描述的是均值还是中位数、SD 还是 SE、置信区间还是预测区间，以及主要或次要结局、是否经校正。保留原文精度、每个组别归属和各子句的否定词。写入前若发现同一数值更换统计含义，原段不动并写入 edit_log.rejected。遇到 statistic_ 开头的原因，重新核对原表、脚注或图例，保留原有统计名称再精简。缩写歧义、未标明的误差类型、指代及复杂并列仍需逐句判断。
 
 先按原始页 ID 和授权范围列工单。普通正文可用 `shorten`、`emphasis`，逐处指定 `shape` 和从 1 开始的 `paragraph`。只修改原备注时附 `target: notes`。修订原生图数据用 `chart_point`，仅当用户明确要求正值柱图从零起轴时使用 `bar_axis` 或附带 `axis`。检查 `edit_log.json` 的 `text_changes`、`axis_changes`、`slides`、`rejected`。

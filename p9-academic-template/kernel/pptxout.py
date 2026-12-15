@@ -1067,6 +1067,83 @@ def _arrange_pictures(prs,slide,slots,bodies,images,body,data_slots,row):
         _place_picture(slide,None,image,row,free=box)
 
 
+def _share_data_caption(slide, items, plan, body, row, use_hans):
+    """Reserve a narrow band inside aligned data wells, leaving the master untouched."""
+    from math import ceil
+    from pptx.enum.text import MSO_AUTO_SIZE
+    if not body or not plan or any(slot is None for slot in plan):
+        return False
+    bounds = [_bounds(slot) for slot in plan]
+    if any(None in box for box in bounds):
+        return False
+    bounds.sort()
+    x,y,w,h = bounds[0]
+    for left,top,width,height in bounds[1:]:
+        if abs(top-y)>1 or abs(height-h)>1 or not -0.1<=left-x-w<=24:
+            return False
+        w = left + width - x
+    if w < 180 or h < 155:
+        return False
+    text = "\n".join(body)
+    source = all(_is_source_note(s) for s in body)
+    size = 16 if source else 19
+    lines = 0
+    for line in re.split(r"[\n\v]",text):
+        units = sum(1.06 if unicodedata.east_asian_width(c) in "WF" else
+                    .36 if c in " .,il" else .73 for c in line)
+        lines += max(1,ceil(units*size/(w-16)))
+    height = ceil(lines*size*1.48)+5
+    reserve = height+10
+    if reserve>h*.38:
+        return False
+    content_height = h-reserve
+    for item in items:
+        if item["kind"]=="table":
+            tree = etree.fromstring(item["xml"].encode())
+            total = sum(int(r.get("h",0)) for r in tree.iter(qn("a:tr")))/12700
+            if total>content_height:
+                return False
+    top = y+h-height if source else y
+    # Keep an all-table source immediately beneath its last row.
+    if source and len(items)==1 and items[0]["kind"]=="table":
+        top = y + total + 10
+    for slot in plan:
+        old = _bounds(slot)
+        delta = Pt(reserve)
+        left,upper,width,extent = slot.left,slot.top,slot.width,slot.height
+        slot.left,slot.top,slot.width,slot.height = left,upper if source else upper+delta,width,extent-delta
+        row.setdefault("adjustments",[]).append(dict(idx=slot.placeholder_format.idx,
+            reason="shared_data_caption",old_bounds_pt=old,new_bounds_pt=_bounds(slot)))
+    box = _box(slide,x,top,w,height)
+    box.name = "Data source" if source else "Data summary"
+    frame = box.text_frame
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    frame.word_wrap = True
+    frame.margin_left = frame.margin_right = Pt(4)
+    frame.margin_top = frame.margin_bottom = Pt(0)
+    frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    frame.text = text
+    hans = []
+    for n,p in enumerate(frame.paragraphs,1):
+        p.font.size = Pt(size)
+        p.font.name = "+mn-lt"
+        p.font.color.theme_color = MSO_THEME_COLOR.TEXT_1
+        p.space_before = p.space_after = Pt(0)
+        if use_hans and re.search(r"[\u3400-\u9fff]",p.text) and not re.search(r"[\u3040-\u30ff\uac00-\ud7af]",p.text):
+            p._p.get_or_add_pPr().get_or_add_defRPr().set("lang","zh-CN")
+            hans.append(n)
+    row["data_caption"] = dict(shape_id=box.shape_id,field="source" if source else "summary",
+        name=box.name,bounds_pt=_bounds(box),size_pt=size,text=text,slots=[s.placeholder_format.idx for s in plan])
+    if hans:
+        row["data_caption"]["hans"] = dict(requested=row["theme"].get("minor_hans"),source="minor_hans",
+                                           language="zh-CN",paragraphs=hans)
+    return True
+
+
+def _is_source_note(text):
+    return bool(re.match(r"^\s*(?:(?:数据|资料|图片)?来源|注(?:释)?|sources?|notes?)\s*[:：]\s*\S",text,re.I))
+
+
 def adapt_template(source, destination, slides, layout_names, content, *, use_hans=False):
     prs = _open_template(source, {"canvas": {"w": 960, "h": 540}})
     template_footers = {}
@@ -1097,6 +1174,18 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
             bodies = sum(t in body_types for t in types)
             if spec.get("kind") == "cover":
                 return (PH.CENTER_TITLE in types, PH.SUBTITLE in types, any(t in title_types for t in types))
+            if spec.get("data_frames"):
+                # Chart and table placeholders are not interchangeable. A text-only
+                # caption above a data well cannot host an editable chart.
+                items = spec["data_frames"]
+                specialized = sum(min(types.count(t), sum(d["kind"]==kind for d in items))
+                                  for kind,t in (("chart",PH.CHART),("table",PH.TABLE)))
+                generic = len(items)-specialized+max(0,len(images)-types.count(PH.PICTURE))
+                available = types.count(PH.OBJECT)
+                free = bodies-generic
+                return (any(t in title_types for t in types), available>=generic,
+                        min(0,available-generic),free>=int(bool(body)),specialized,
+                        -abs(free-len(body)),PH.SUBTITLE not in types)
             if images:
                 n = len(images)
                 objects = types.count(PH.OBJECT)
@@ -1143,11 +1232,24 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
             _fill_slot(titles[0], [title], "title", row, use_hans)
         else:
             _fallback_text(prs, slide, "title", [title], row)
+        items = spec.get("data_frames",[])
+        from .native_frames import data_slots, transfer
+        plan = data_slots(items,slots,bodies)
+        need = sum(s is not None and s in bodies for s in plan)
         if images:
-            _arrange_pictures(prs,slide,slots,bodies,images,body,len(spec.get("data_frames",[])),row)
-        if spec.get("data_frames"):
-            from .native_frames import transfer
-            transfer(spec, slide, bodies, body, row)
+            image_wells = max(0,len(images)-sum(s.placeholder_format.type==PH.PICTURE for s in slots))
+            if (items and body and image_wells and len(bodies)==need+image_wells
+                    and all(s in plan or s.placeholder_format.type==PH.OBJECT for s in bodies)
+                    and _share_data_caption(slide,items,plan,body,row,use_hans)):
+                body = []
+            _arrange_pictures(prs,slide,slots,bodies,images,body,need,row)
+        if items:
+            plan = data_slots(items,slots,bodies)
+            if body and all(s in plan for s in bodies) and _share_data_caption(slide,items,plan,body,row,use_hans):
+                body = []
+            else:
+                plan = data_slots(items,slots,bodies,reserve_text=bool(body))
+            transfer(spec,slide,bodies,plan,row)
         if bodies and body:
             for j, slot in enumerate(bodies[:len(body)]):
                 # The last available slot holds the remaining paragraphs.

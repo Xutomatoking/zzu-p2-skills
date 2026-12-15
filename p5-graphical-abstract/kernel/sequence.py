@@ -588,6 +588,67 @@ def _relative_claim(label):
             return m["a"].strip(),m["b"].strip(),factor,(change or "").lower() in ("longer","shorter","长","短")
 
 
+def _ordered_claim(label):
+    """Return only explicit chains or short Chinese comparisons with both arms."""
+    line=label.strip().rstrip("。.").strip()
+    terms=re.split(r"\s*(>=|<=|≥|≤|[<>＝=＞＜])\s*",line)
+    if len(terms)>=5:
+        ops={"＞":">","＜":"<","＝":"="}
+        return terms[::2],[ops.get(op,op) for op in terms[1::2]]
+    match=re.fullmatch(r"(.+?)\s*比\s*(.+?)\s*(?:更|较)?([高低大小长短冷热])",line)
+    if match:
+        return [match[1].strip(),match[2].strip()],[match[3]]
+
+
+def _check_ordered_claim(model, claim, arms, observations, parsed):
+    """Check adjacent pairs using exact SI conversions. Never accept just a valid prefix."""
+    names,ops=parsed
+    lookup={}
+    for arm in arms:
+        lookup.setdefault(arm["label"].casefold(),[]).append(arm["id"])
+    readings={}
+    for reading in observations:
+        readings.setdefault(reading["entity"],[]).append(reading)
+    def failure(reason,index):
+        return [dict(item=claim["id"],reason=reason,claim=claim["label"],source=claim["source"],
+                     readings=observations,failed_pair=dict(index=index+1,left=names[index],
+                     operator=ops[index],right=names[index+1]))]
+    def context(k):
+        return ([Decimal(n["value"]) for n in model["numerics"] if n["entity"]==k
+                 and n.get("role")!="reading" and n["unit"]=="min"],
+                [n["label"] for n in model.get("abstract_notes",[]) if n["entity"]==k
+                 and n.get("kind") not in ("row_scope","row_procedure")],
+                [n["label"] for n in model.get("abstract_notes",[]) if n["entity"]==k
+                 and n.get("kind")=="row_procedure"])
+    seen=set()
+    for i,op in enumerate(ops):
+        left,right=(lookup.get(s.casefold(),[]) for s in names[i:i+2])
+        if len(left)!=1 or len(right)!=1 or right==left or right[0] in seen:
+            return failure("comparison_wrong_arm",i)
+        a,b=left[0],right[0]
+        seen.add(a)
+        if context(a)!=context(b) or any(v and v!=ref for v,ref in zip(context(claim["id"]),context(a))):
+            return failure("comparison_context_mismatch",i)
+        if any(len(readings.get(k,()))!=1 for k in (a,b)):
+            return failure("comparison_unresolved",i)
+        pair=[readings[k][0] for k in (a,b)]
+        units={n["unit"] for n in pair}
+        scales=_comparison_scale(units)
+        if ((len(units)!=1 and not units<=scales.keys())
+                or (op in ("冷","热") and not units<=_THERMAL)
+                or (op in ("长","短") and not units<=_LENGTH_EXP.keys())):
+            return failure("comparison_unit_mismatch",i)
+        def normalized(n):
+            t=Decimal(str(n["value"]).replace("−","-")).as_tuple()
+            return Decimal((t.sign,t.digits,t.exponent+scales.get(n["unit"],0)))
+        x,y=map(normalized,pair)
+        correct=(x==y if op=="=" else x>=y if op in ("≥",">=") else x<=y if op in ("≤","<=")
+                 else x>y if op in (">","高","大","长","热") else x<y)
+        if not correct:
+            return failure("comparison_tied" if x==y else "comparison_contradicts_readings",i)
+    return []
+
+
 def comparison_issues(model, materials=None):
     """Check the stated result and any separately identified conclusion."""
     issues=_check_result(model,materials)
@@ -611,7 +672,7 @@ def _check_result(model, materials=None):
         measured = [dict(n,role="reading") for n in visible_abstract_quantities(model,materials)
                     if n.get("entity") in ids]
         if not measured:
-            if len(results)==1 and _relative_claim(results[0]["label"]):
+            if len(results)==1 and (_relative_claim(results[0]["label"]) or _ordered_claim(results[0]["label"])):
                 return [dict(item=results[0]["id"],reason="comparison_unresolved",claim=results[0]["label"],
                              source=results[0]["source"],readings=[])]
             return []
@@ -626,6 +687,9 @@ def _check_result(model, materials=None):
             return conflicts+[dict(item=e["id"],reason="comparison_multiple_readings",claim=e["label"],
                                    source=e["source"],readings=measured) for e in results]
         model = dict(model,numerics=measured,abstract_notes=[])
+    if len(results)==1 and (parsed:=_ordered_claim(results[0]["label"])):
+        return _check_ordered_claim(model,results[0],arms,
+            [n for n in model["numerics"] if n.get("role")=="reading"],parsed)
     readings = {n["entity"]: n for n in model["numerics"] if n.get("role") == "reading"}
     if len(arms) >= 2 and len(results) == 1 and readings:
         claim = results[0]
@@ -1104,6 +1168,11 @@ def validate(model, grammar):
     def brief(e):
         if len(e["label"].split())<=6:
             return True
+        # Comparison signs delimit arms and are not extra words. Retain the
+        # six-word limit on the actual, explicitly named groups.
+        if e["kind"] in ("result","conclusion") and (parsed:=_ordered_claim(e["label"])):
+            if len(parsed[1])>=2 and sum(len(name.split()) for name in parsed[0])<=6:
+                return True
         # A measured result may include one verified value and unit in addition
         # to its six words. Preserve both verbatim and still check rendered fit.
         delta=(_length_difference(e["label"]) or _relative_claim(e["label"])) if e["kind"] in ("result","conclusion") else None

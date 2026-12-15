@@ -1039,6 +1039,162 @@ def check_pdf_counts(svg, page, spans, groups):
     return checks
 
 
+
+def _task_lines(root,case):
+    """Read only instructions. Source tables, filenames and examples are not directives."""
+    note=root/"task.md"
+    if note.is_file():
+        fenced=False
+        for i,raw in enumerate(note.read_text(encoding="utf-8-sig").splitlines(),1):
+            if raw.strip().startswith(("\x60\x60\x60","~~~")):
+                fenced=not fenced
+                continue
+            if raw.strip() and not fenced and not raw.lstrip().startswith(">"):
+                yield raw.strip(),dict(file="task.md",line=i,quote=raw.strip())
+    for name in ("task","instructions","request","task_description"):
+        value=case.get(name)
+        if isinstance(value,str) and value.strip():
+            yield value,dict(file="case.json",pointer="/"+name,quote=value)
+
+
+def _time_unit(label):
+    units={"秒":"s","秒钟":"s","分钟":"min","小时":"h","毫秒":"ms","天":"d","日":"d",
+           "second":"s","seconds":"s","sec":"s","minute":"min","minutes":"min","mins":"min",
+           "hour":"h","hours":"h","hr":"h","hrs":"h","days":"d","day":"d",
+           "millisecond":"ms","milliseconds":"ms","s":"s","min":"min","h":"h","d":"d","ms":"ms"}
+    tokens=re.split(r"[\s_()\[\]/-]+",unicodedata.normalize("NFKC",str(label)).strip().lower())
+    found={units[t] for t in tokens if t in units}
+    if len(found)>1:
+        raise ValueError(f"横轴有多个时间单位，请核对 {label!r}。")
+    return next(iter(found),None)
+
+
+def chart_directives(root,case,config):
+    """Only add requested display metadata; never derive measurements or statistics from prose."""
+    options=dict(config)
+    source=list(_task_lines(root,case))
+    kinds=re.compile(r"(?P<line>折线图?|\bline[\s-]*(?:graph|chart|plot)s?\b)"
+                     r"|(?P<bar>柱(?:状|形)?图|\b(?:bar|column)[\s-]*(?:graph|plot|chart)s?\b)"
+                     r"|(?P<point>均值点图|区间点图|(?<!散)点图|\b(?:dot|point)[\s-]*(?:plot|chart)s?\b)",re.I)
+    neg=re.compile(r"不要|不必|无需|不用|禁止|不得|勿|不画|不使用|不采用|不是|不做|不绘|而非|排除|避免|(?:\b(?:no|not|never|avoid|without|exclude)\b|instead of|rather than)",re.I)
+    context=re.compile(r"示例|参考图|举例|例如|原图|之前|历史|候选|可选|如果|可能|是否|(?:\b(?:if|maybe|example|optional|reference|original|previous)\b)",re.I)
+    ask=re.compile(r"画|绘|制图|制作|作图|生成|采用|改用|输出|提供|用|给出|展示|显示|改为|图型|图表类型|要求|目标|"
+                   r"\b(?:draw|plot|show|make|create|use|render|generate|produce|display|deliver|chart type|figure type|as a)\b",re.I)
+    unsupported=re.compile(r"堆叠|堆积|双[纵轴]|对数|水平柱|横向柱|柱线组合|叠加|复合图|箱线图|热图|散点图|曲线图|"
+                           r"\b(?:stacked|horizontal (?:bars?|columns?)|logarithmic|log[- ]scale|dual axis|heatmap|box plot|scatter plot)\b",re.I)
+    requests={}
+    excluded=set()
+    undecided=False
+    instruction_lines=[]
+    for line,ref in source:
+        for clause in re.split(r"[;；。！？!?\n]|(?<=\.)\s+",line):
+            clause=clause.strip()
+            if not clause:
+                continue
+            parts=re.split(r"[,，]|\bbut\b|但(?:要|请)?|而是",clause)
+            for phrase in parts:
+                phrase=phrase.strip()
+                if not phrase:
+                    continue
+                matches=list(kinds.finditer(phrase))
+                if context.search(phrase) and not re.search(r"改(?:用|为|成)|replace.+with",phrase,re.I):
+                    if matches:
+                        undecided=True
+                    continue
+                if unsupported.search(phrase) and (matches or ask.search(phrase)) and not neg.search(phrase):
+                    raise ValueError(f"图型或比例需单独处理，不能自动替换成普通柱图或折线图：{phrase}")
+                if len(matches)>1 and not neg.search(phrase) and len({m.lastgroup for m in matches})>1:
+                    raise ValueError(f"同一句包含多个图型，需明确选用一种：{phrase}")
+                if matches and re.search(r"可选|任选|择一|或者?|\b(?:either|or)\b",phrase,re.I):
+                    raise ValueError(f"图型存在备选，请明确指定：{phrase}")
+                if not neg.search(phrase):
+                    instruction_lines.append((phrase,ref))
+                for i,match in enumerate(matches):
+                    prior=phrase[matches[i-1].end() if i else 0:match.start()]
+                    if neg.search(prior):
+                        excluded.add(match.lastgroup)
+                    elif (ask.search(phrase) or re.fullmatch(r"[#>*\s0-9.、:：-]*(?:分组|非等距|双系列|grouped |multi-series )?"
+                              +re.escape(match[0])+r"[ :：.。]*",phrase,re.I)
+                          or re.search(r"分组|系列|非等距|grouped|multi-series",phrase,re.I)):
+                        requests.setdefault(match.lastgroup,ref)
+                    else:
+                        undecided=True
+    if len(requests)>1 or set(requests)&excluded:
+        raise ValueError("工单图型冲突或有多种备选，请明确只画哪一种图。")
+    if not requests and (excluded or undecided) and not options.get("chart_type"):
+        raise ValueError("工单仅有否定、引用或未明确的图型，请核准后指定 chart_type。")
+    kind=next(iter(requests),options.get("chart_type"))
+    if kind in excluded or (kind and options.get("chart_type",kind)!=kind):
+        raise ValueError("工单要求与已指定图型冲突，请核对 chart_type。")
+    if not kind:
+        return options,[]
+    evidence=[]
+    if requests:
+        options["chart_type"]=kind
+        evidence.append(dict(field="chart_type",value=kind,**requests[kind]))
+    if kind not in ("bar","line"):
+        return options,evidence
+    labels={"x_label":{},"y_label":{}}
+    for phrase,ref in instruction_lines:
+        for name,pattern in (("x_label",r"(?:横轴|横坐标|[xX]\s*轴|\bx[\s-]*axis)"),
+                             ("y_label",r"(?:纵轴|纵坐标|[yY]\s*轴|\by[\s-]*axis)")):
+            m=re.search(pattern+r"\s*(?:的)?(?:标题|标签|标注|名称|名|label|title)?\s*"
+                        r"(?:应为|设为|为|用|写作|叫作|标为|标作|[:：=]|\bis\b)\s*(.+)$",phrase,re.I)
+            if not m:
+                continue
+            label=m[1].strip(" *\x60'\"“”‘’「」.。")
+            if not label or len(label)>72 or re.search(r"按|显示|标注|刻度|坐标|间隔|范围|对数|分组|单位为|\b(?:scale|range|intervals?|from)\b|\bticks?\s+(?:at|by|every)\b",label,re.I):
+                continue
+            if name=="y_label":
+                suffix=re.search(r"\s*[（(\[]([^()（）\[\]]+)[）)\]]$",label)
+                if suffix:
+                    stated=suffix[1].strip()
+                    unit=str(options.get("unit","")).strip()
+                    if unicodedata.normalize("NFKC",stated)==unicodedata.normalize("NFKC",unit):
+                        label=label[:suffix.start()].strip()
+                    elif unit_factor(stated) or stated in ("%","‰") or "/" in stated:
+                        raise ValueError(f"纵轴要求的单位 {stated} 与数据映射 {unit} 冲突。")
+                if label==options.get("unit"):
+                    continue
+            if label:
+                labels[name].setdefault(label,ref)
+    # An axis unit must be expressed in the instruction or in the actual mapped
+    # column. In particular, the measurement unit is never an x-axis unit.
+    if kind=="line":
+        units=set()
+        for phrase,ref in instruction_lines:
+            m=re.search(r"(?:横轴|随|按|横坐标|[xX]轴)(?:为|按|使用)?(?:实际|真实)?(?:采样|观测|测量)?时间\s*[（(\[]([^()（）\[\]]+)[）)\]]",phrase)
+            if m and _time_unit(m[1]):
+                u=_time_unit(m[1])
+                units.add(u)
+                if not labels["x_label"]:
+                    labels["x_label"]["时间 ("+u+")"]=ref
+            m=re.search(r"\b(?:elapsed )?time\s+(?:in\s+)(milliseconds?|seconds?|minutes?|hours?|days?)\b",phrase,re.I)
+            if m:
+                units.add(_time_unit(m[1]))
+                if not labels["x_label"]:
+                    labels["x_label"]["Time ("+_time_unit(m[1])+")"]=ref
+        units.update(filter(None,(_time_unit(v) for v in [options.get("group",""),options.get("x_label",""),*labels["x_label"]])))
+        if len(units)>1:
+            raise ValueError("横轴时间单位与原表列名或已指定轴名冲突。未擅自转换时间值。")
+    elif not labels["x_label"]:
+        for phrase,ref in instruction_lines:
+            m=re.search(r"按\s*([一-龥A-Za-z0-9_]{1,18})\s*分组",phrase)
+            if m and not any(word in m[1] for word in ("列","要求","下列","照","如下","每个","顺序")):
+                labels["x_label"].setdefault(m[1],ref)
+    for name,facts in labels.items():
+        if len(facts)>1:
+            raise ValueError(f"工单为 {name} 指定了多个不同的名称，需核对。")
+        if facts:
+            label,ref=next(iter(facts.items()))
+            if name not in options:
+                options[name]=label
+            if options[name]==label:
+                evidence.append(dict(field=name,value=label,**ref))
+    return options,evidence
+
+
+
 def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     """Run an explicitly mapped interval chart using the standard case entry."""
     import pymupdf
@@ -1082,6 +1238,10 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     source = (root / str(config.get("source", ""))).resolve()
     if not source.is_relative_to(root) or not source.is_file():
         raise InputIssue("missing_input:observations", "缺少指定的观测表。")
+    try:
+        config,directives=chart_directives(root,case,config)
+    except (ValueError,TypeError) as exc:
+        raise InputIssue("constraint_conflict",str(exc)) from exc
     output = Path(out_dir)
     argv = [str(source), "--out", str(output)]
     sources = [source]
@@ -1243,6 +1403,8 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
                 else "按列映射采用工作表报告的汇总量，保留误差定义。","source":source_info[0]["file"],
                 "recipe":"chart_recipe.json","source_unit":stats["source_unit"],"unit":stats["unit"],
                 "scale":stats["scale"],"excluded":len(stats["excluded_records"])}]
+    if directives:
+        changes.append(dict(what="核对工单明示图型及轴名，保留原列映射与统计口径。",fields=directives))
     from kernel.contract import plan, CORE_FIELDS, DELIVERIES, delivery_value
     contents = {"artifacts":artifacts,"figure":artifacts,"export":checks,"export_checks":checks,"sources":source_info,"numerics":groups, "comparisons":stats["comparisons"],
                 "legend":{"groups":[g["group"] for g in groups],"unit":stats["unit"],"error_kind":stats["error_kind"],

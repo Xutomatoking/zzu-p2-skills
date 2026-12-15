@@ -84,7 +84,7 @@ def run_figure(profile,input_dir,out_dir,work_dir,**options):
         materials = read_json(str(Path(work_dir)/"materials.json"))
         if not any(re.search(r"\bsteps?\b|步骤|第.+?步",b["text"],re.I) for b in materials["blocks"]):
             values.update(status="not_provided",
-                          reason="原始记录描述连线方向，未给出明确步骤数值。Node 编号仅为排版顺序。",
+                          reason="原始记录描述连线方向，未给出明确步骤数值。节点编号仅为排版顺序。",
                           reviewed_sources=result["sources"],
                           locators=[b["locator"] for b in materials["blocks"]])
     unsuccessful = [row for row in audit if not row["ok"]]
