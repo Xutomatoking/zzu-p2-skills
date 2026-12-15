@@ -233,6 +233,14 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                   if e.get("alias_sources") else e for e in cim["entities"]])
     margin = mm2pt(cv.get("margin_mm", 5))
     typ = profile["type"]
+    zh = profile.get("id")=="p3" and profile.get("chinese_key")
+    if zh:
+        kinds={"entity":"节点","protein":"蛋白质","gene":"基因","complex":"复合物","molecule":"分子","factor":"因子"}
+        profile={**profile,"layout":{**profile["layout"],"kind_labels":{**kinds,**profile["layout"].get("kind_labels",{})}}}
+        if cim.get("meta",{}).get("producer")=="extract_rules":
+            zone_names={"Nucleus":"细胞核","Cytosol":"细胞质基质","Cytoplasm":"细胞质","Membrane":"细胞膜",
+                        "Chloroplast":"叶绿体","Mitochondrion":"线粒体","Unspecified":"未注明","Extracellular":"细胞外"}
+            cim={**cim,"zones":[{**z,"label":zone_names.get(z.get("label"),z.get("label",z["id"]))} for z in cim.get("zones",[])]}
     lay_cfg = profile["layout"]
     colors = {k: v for k, v in _kind_colors(cim, profile).items()}
     colors.update({e["kind"]:e["encoding_color"] for e in cim.get("entities",[]) if e.get("encoding_color")})
@@ -295,7 +303,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     panels = split_panels(cim, materials, constraints, profile) if lay_cfg.get("auto_panels", True) \
         else [{"id": "P0", "label": "", "entities": cim["entities"], "relations": cim["relations"]}]
     if len(panels) == 1 and not panels[0]["label"]:
-        panels[0]["label"] = lay_cfg.get("panel_label", "")
+        panels[0]["label"] = (str(constraints.get("panel_label") or "") if profile.get("id")=="p3"
+                               else lay_cfg.get("panel_label", ""))
     # nothing in the model may be silently dropped: entities without any relation
     # still get drawn (in the first panel) instead of disappearing from the figure
     drawn = {e["id"] for p in panels for e in p["entities"]}
@@ -480,12 +489,14 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         if tier_legend:
             y = h - margin - foot_h - 3
             size = float(typ["note"])
+            verified_key="原文有据" if zh else "Verified"
             items.extend([_line_item("lg_solid", margin, y-2, margin+13, y-2, layer="legend"),
-                          _text_item("lg_verified", margin+16, y, "Verified", size, layer="legend")])
-            x = margin + 24 + engine.width("Verified", size)
+                          _text_item("lg_verified", margin+16, y, verified_key, size, layer="legend")])
+            x = margin + 24 + engine.width(verified_key, size)
             if any(r.get("confidence") == "inferred" for r in cim["relations"]):
                 inferred_label = ("Undetermined relationship" if profile["id"] in ("p1","p3") else
                                   "Inferred from co-occurrence (unconfirmed)")
+                if zh: inferred_label = "关系未定 ?"
                 items.extend([_line_item("lg_dash", x, y-2, x+13, y-2, dash=[3, 2], layer="legend"),
                               _text_item("lg_inferred", x+16, y, inferred_label,
                                          size, layer="legend")])
@@ -495,6 +506,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                 for typ_key,caption,head in (("activates","Activation","arrow"),("inhibits","Inhibition","bar")):
                     if not any(r["type"]==typ_key and r.get("confidence")=="verified" for r in cim["relations"]):
                         continue
+                    if zh: caption={"activates":"激活","inhibits":"抑制"}[typ_key]
                     span=engine.width(caption,size)+37
                     if x+span>w-margin:
                         continue
@@ -513,6 +525,14 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                     ("degrades","T-bar = degradation"), ("binds","Dot = binding"),
                     ("modifies","Open arrow = modification"), ("translocates","Dashed arrow = transport"),
                     ("secretes","Arrow = secretion"), ("unknown","Dashed ? = undetermined")]
+            drawn={kind for kind,_ in keys if any(o.get("id")=="lg_"+kind+"_key" for o in items)}
+            if any(o.get("id")=="lg_inferred" for o in items):
+                drawn.add("unknown")
+            if zh:
+                keys=[("activates","箭头表示激活"),("inhibits","横杠表示抑制"),("degrades","横杠表示降解"),
+                      ("binds","圆点表示结合"),("modifies","空心箭头表示修饰"),("translocates","虚线箭头表示转运"),
+                      ("secretes","箭头表示分泌"),("unknown","虚线问号表示未定")]
+            types=types-drawn
             foot = "     ".join(text for kind,text in keys if kind in types)
             if engine.width(foot,typ["note"]) > w-2*margin:
                 foot = "   ".join(text.replace(" = ", " ") for kind,text in keys if kind in types)
@@ -538,8 +558,9 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         note_size = float(typ["note"])
         if profile["id"] == "p3":
             note_size *= min(1,(w-2*margin)/max(1, engine.width(foot,note_size)))
-        items.append(_text_item("footnote", margin, h - margin - 1.5, foot,
-                                note_size, fill=MUTED, layer="footnote"))
+        if foot or profile["id"]!="p3":
+            items.append(_text_item("footnote", margin, h - margin - 1.5, foot,
+                                    note_size, fill=MUTED, layer="footnote"))
 
     scene = {
         "kind": "figure",

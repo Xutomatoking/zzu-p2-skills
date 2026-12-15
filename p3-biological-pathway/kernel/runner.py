@@ -139,6 +139,19 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                     title = "模块层级与先后顺序" if chinese else "Module hierarchy and sequence"
                 else:
                     title = "科研示意图" if chinese else "Scientific schematic"
+    if profile.get("id") == "p3":
+        lang=str(constraints.get("language") or case.get("language") or "").casefold()
+        if lang.startswith("zh") or lang in {"中文","chinese"}:
+            chinese=True
+        elif lang.startswith("en") or lang in {"英文","英语"}:
+            chinese=False
+        else:
+            chinese=any("\u4e00"<=c<="\u9fff" for c in (task.strip() or "".join(str(r.get("quote","")) for r in cim["relations"])))
+        if not title:
+            title=next((b["text"].strip() for _,b in mat_mod.all_blocks(materials)
+                        if b.get("kind")=="heading" and 0<len(b["text"].strip())<=36),
+                       "节点关系与方向" if chinese else "Connections and direction")
+        profile={**profile,"chinese_key":chinese}
     if not title and profile.get("fallback_title"):
         title = next((b["text"] for _, b in mat_mod.all_blocks(materials)
                       if b["kind"]=="heading" and 0<len(b["text"].strip())<=36),profile["fallback_title"])
