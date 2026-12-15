@@ -9,6 +9,20 @@ description: 按原文与图注生成或局部校订可编辑生物机制图和�
 
 **入口文件** [`p3-biological-pathway/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p3-biological-pathway/SKILL.md)
 
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+跨页时先确认上级标题的适用范围。PDF 优先匹配同页唯一的书签标题，缺少书签时仅在重复的大标题和较小正文可区分时参考字号。Word 可读取段落大纲级别与继承样式。遇到多栏、扫描页、重复标题时人工对照原页，勿把下级标题当作新章节。
+
+HTML、JATS 和 DOCX 输入需按实际标题层级核对。先看 caption.md 中明确排除的条目与带限定语的原文，再把来源记录逐条对回材料。图例中的“原文有据”或“In source”仅表示材料中有对应表述。排查遗漏时，应核对图例文字、线条端点与实际 PDF，再检查 result.json 的 qa.edge_readback。
+
+用 review.html 逐条比对图元和原句。带有限定语的分组会记录为 qualified_list，需核查相应标题、子标题和条目。相同句子在多处出现时，按 locator 和字符区间回查实际位置。遇到范围不明的段落，保留待核状态。
+
+新建图且未提供修订计划时，先运行下列命令。已有原图并要求修改时，跳到原图修订步骤。
+
+```bash
+python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work
+```
+
 ## 先核对实际任务
 
 图例与自动生成的区室名默认跟随工单语言。可在 case.json 的 constraints 中以 language 指定 zh 或 en。源名称、条件、引文与用户标题照原文保留。单图不自动标 A，需要拼版时提供 panel_label。
@@ -21,11 +35,11 @@ description: 按原文与图注生成或局部校订可编辑生物机制图和�
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work --source-svg original.svg --revision-plan /app/work/plan.json
 ```
 
-计划为 JSON 对象，`evidence` 按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
+文字校订可引用可搜索的 PDF。例如证据项 `{"file":"inspection.pdf","page":2,"quote":"Probe T2 read 24.8 °C."}` 表示第二页的唯一引文。页码从 1 开始，原句须落在一个文本块内，空白按单空格处理。用 `edit_log.json` 里的文件哈希、页码、块序号和字符范围核对原件。扫描页或重复引文需补证。父文字只有一条独立的 `tspan` 链时可按父 ID 修改，多个片段需精确指向目标。
 
-```bash
-python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work
-```
+计划为 JSON 对象，`evidence` 引用文本时按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
+
+
 
 材料需写明实体名称、区室和关系方向。英文规则识别重复出现的分子缩写、激活与抑制动词和未定表述。中文材料中，规则支持完整陈述句“X激活Y”“X抑制Y”“Y被X激活/抑制”以及“X位于细胞核/细胞质/细胞溶胶/叶绿体/线粒体”。X、Y 使用材料中重复的拉丁字母实体名。逐句回读被动句的作用方向和区室引文；带“可能”“未证实”“不”以及问号的中文句需要判读。复杂句可在准备阶段生成的 CIM 中逐项校订。
 
@@ -36,7 +50,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 3. 对照 `provenance.json` 及 `elements.md` 检查逐字引文。下方教学样例才需要核对两条抑制边、一条激活边和一条未定反馈。`elements.md` 可从每条边回查支持它的句子。
 4. 查阅 `selfcheck.md` 六项检查和 `result.json` 中的状态。遇到缺列、缺证据或模型约束问题，按 `uncertainty` 定位并核对原材料。
 
-需要校订时，在同一输入和工作目录运行 `--stage prepare`，编辑 `work/cim.json` 后运行 `--stage build --cim work/cim.json`。保留引文、定位符、实体标识和本题所需字段。
+需要校订时，在同一输入和工作目录运行 `--stage prepare`，将 `/app/work/cim.json` 复制到 `/app/work/reviewed.json` 再校订副本，在原命令后加 `--stage build --cim /app/work/reviewed.json`。若列表标题含条件、否定或未证实，先判定整组适用范围，再核对每行。保留引文、定位符、实体标识和本题所需字段。
 
 导出文件包括可编辑 SVG、内嵌字体的 PDF、PNG 和 TIFF。示例操作见 [README](README.md)。
 
@@ -94,3 +108,17 @@ provenance.json 给出逐字段证据，edit_log.json 保存正反向验证与�
 
 勘误的引文应包括对象名、读数和单位。检查原图与修改记录中的元素路径、旧值和新值。对于数字开头的文本，原图已有 data-subject、data-series 或明确同行同列名称时，核对能识别的对象名与读数是否相符，成功绑定会在修改项留下 reading_owner。引文来自其他行列或读数被明确否定时应回到原始记录。没有绑定记录时请单独确认对象，尤其是合并单元格、多层变换、重复数值与有歧义的对照句。不要据此改动未指定元素。
 原 SVG 保留页面比例。指定 constraints.canvas_px 时单独生成对应像素的 PNG 和 TIFF，比例冲突时查看状态和未满足的约束。
+
+## 导出件逐线复读
+
+打开 review.html 逐线定位图元与引文，回读实际 SVG 的实心箭头、横杠、圆点、开口双翼和无向线。无向线和圆点不表示箭头方向。核对端点、线型、原文区间与条件。未标记、位置待核或缺少的关系须回查原始材料。即使所有已画的线均匹配，仍须将原文逐句与关系清单比对，检查漏画。
+
+若全段只含明确的英文图关系句，两个大写字母的代号与普通单词同形时，只在同一段中同时作为起点和终点且有两个不同邻点时才按结构识别。含否定、条件、问句或跨段的歧义不得据此消解。仍有缺失时检查 qa.missing_lines 对应原句，向材料提供方核对代号。
+
+## 索引和连线要分别检查
+
+当材料明确给出 Node index、Node list、节点清单或实体索引及逗号分隔的符号时，逐项核对实际 SVG、PDF 与实体清单，即使符号只在索引中出现一次。只有索引证据的节点保留为孤立节点。不要按名单的相邻位置补线，也不要把未画线解释为已证实无关系。若图幅、数量上限或名称歧义导致遗漏，保留原文定位并标明需要复核。普通列举和包含排除条件的句子不能当作完整的节点索引。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查节点标签、逐线端点与未定符号。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

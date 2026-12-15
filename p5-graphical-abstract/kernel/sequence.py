@@ -669,8 +669,8 @@ def _check_result(model, materials=None):
     results = [e for e in model["entities"] if e["kind"] == "result"]
     if materials and _prose_material(materials):
         ids = {a["id"] for a in arms}
-        measured = [dict(n,role="reading") for n in visible_abstract_quantities(model,materials)
-                    if n.get("entity") in ids]
+        quantities = visible_abstract_quantities(model,materials)
+        measured = [n for n in quantities if n.get("entity") in ids and n["role"]=="reading"]
         if not measured:
             if len(results)==1 and (_relative_claim(results[0]["label"]) or _ordered_claim(results[0]["label"])):
                 return [dict(item=results[0]["id"],reason="comparison_unresolved",claim=results[0]["label"],
@@ -686,7 +686,7 @@ def _check_result(model, materials=None):
         if conflicts:
             return conflicts+[dict(item=e["id"],reason="comparison_multiple_readings",claim=e["label"],
                                    source=e["source"],readings=measured) for e in results]
-        model = dict(model,numerics=measured,abstract_notes=[])
+        model = dict(model,numerics=quantities,abstract_notes=[])
     if len(results)==1 and (parsed:=_ordered_claim(results[0]["label"])):
         return _check_ordered_claim(model,results[0],arms,
             [n for n in model["numerics"] if n.get("role")=="reading"],parsed)
@@ -1075,7 +1075,13 @@ def visible_abstract_quantities(model, materials):
     if not _prose_material(materials):
         return model["numerics"]
     labels = {e["id"]: e["label"] for e in model["entities"]}
-    return [n for n in model["numerics"] if _prose_quantity(n, labels, materials)]
+    accepted = [n for n in model["numerics"] if _prose_quantity(n, labels, materials)]
+    arms = {e["id"] for e in model["entities"] if e["kind"]=="method"}
+    primary = {n["entity"] for n in accepted if n["entity"] in arms and n["unit"]!="min"}
+    # Keep elapsed time in the comparison scope. Durations alone can be the outcome.
+    return [dict(n,role="duration" if n["unit"]=="min" and
+                 (n["entity"] in primary or n["entity"] not in arms)
+                 else "reading" if n["entity"] in arms else "context") for n in accepted]
 
 
 def source_check(model, materials, profile):
@@ -1399,6 +1405,8 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         for n in model.get("numerics", []):
             prefix = "Reading  " if n.get("role")=="reading" and any(
                 a["kind"]=="row_procedure" and a["entity"]==n["entity"] for a in model.get("abstract_notes",[])) else ""
+            if n.get("role")=="duration" and not table:
+                prefix="Time  "
             quantities.setdefault(n.get("entity"), []).append((n["id"],aligned.get(n["id"],prefix+f"{n['value']} {n['unit']}")))
         for note in model.get("abstract_notes", []):
             if note["kind"]=="row_procedure":

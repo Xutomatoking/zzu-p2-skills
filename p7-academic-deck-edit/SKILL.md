@@ -9,6 +9,12 @@ description: 在收到现有学术 PPTX 和逐页修改要求时使用。按原�
 
 **入口文件** [`p7-academic-deck-edit/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p7-academic-deck-edit/SKILL.md)
 
+先按工单中的原稿相对路径定位 constraints.source_deck。重排时以原始页 ID 对照修改清单，检查跨页跳转、原备注和嵌入工作簿。 同名文件请给出相对路径。指定文件缺失或工单与配置冲突时，先补齐或更正，禁止用其他文件替代。
+
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+新增或替换整页备注时，写明阿拉伯页码并使用成对引号。可写“第3页备注追加「请对照附表」，别动正文。”调序后需明确原页或新页，例如“第4页移到第1页，原第2页备注改为「见新第1页」。”写入会替换整段备注，追加会保留原文。结构化 write_notes 需给出 slide_id、target 为 notes、mode 为 append 或 replace、原文 before 和新文本 replacement。回读 edit_log.json 的 operations 与原页 ID。
+
 ## 最短执行路径
 
 先区分页面正文与讲者备注。收到原 PPTX 和普通文字工单时可直接运行。中英文页码都指原稿，完整内容放在成对引号内。例如“第2页备注中，将「观察期共计四周」缩短为「观察期四周」。”英文可写 On slide 2, shorten "The mean was 12 mm." to "Mean 12 mm." 或 Slide 2 speaker notes: bold "Scope". 每条明确写出页码。只需局部修改时，可另起一句“不要改动其他页面。”核对 edit_log.json 的原页、修改位置、未触及页面和拒绝记录。含否定操作、条件、排除范围或无法唯一定位时，核实后改用下文的结构化工单。
@@ -109,3 +115,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 - 精简跨格式句子时，对齐保留下来的字符，保留相应的局部链接、上下标和强调。编辑不能跨过动态字段或手动换行。目标不唯一时按段号或表格坐标缩小范围，查看 `edit_log.rejected`。在 `text_changes` 核对段落全文和修改前后字符范围，均从 0 起算、右端不含。需要保留原稿时不要启用重排版。
 - 只在明确授权时使用 `{"op":"bar_axis","slide_id":256,"shape":"测温","before":"auto","minimum":0,"title":"晚间温度（°C）"}`。仅支持单值轴、数据非负、线性范围的普通原生条形图或柱图。显式旧下限时把 `before` 写成真实旧值。可省略标题，保留原标示。新增标题须为唯一系列名加括号单位，完整标题在独立材料中作为单独段落唯一出现，且图中没有旧轴标题。禁止从数值猜单位。
 - 同时更新读数时，给 `chart_point` 增加 `"axis":{"before":"auto","minimum":0}`。轴要求不适用会保留此项原始数据与坐标轴。无轴指令时，默认保留原轴。核对 `axis_changes` 中的旧下限、目标、出处及 `checked`，再对照 PDF 的实际起始刻度和读数。图例、表头与精度按原工单保留。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查原页标识、顺序和非目标页摘要。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

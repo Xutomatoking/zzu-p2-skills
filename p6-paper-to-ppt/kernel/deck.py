@@ -520,6 +520,18 @@ def _result_number(claim):
     return ""
 
 
+def _measure_caption(sentence):
+    # Preserve a contiguous quote. Never turn a negated change into a headline.
+    value=_result_number(sentence)
+    if not value:
+        return value
+    if re.search(r"\b(?:no|not|without|may|might|could|if|neither|expected|predicted)\b|无|未|不|可能|预计",sentence,re.I):
+        return value
+    suffix=sentence.partition(value)[2]
+    match=re.match(r"\s+(?:drop|increase|decrease|decline|reduction|rise|gain|loss)\b",suffix,re.I)
+    return value+match[0] if match else value
+
+
 def _parts(text):
     # Parenthetical statistics belong with their qualifiers, including their commas.
     start = depth = 0
@@ -821,11 +833,14 @@ class _Page:
         if layout == "number":
             sentences = [text, *body]
             measured = next(i for i, sentence in enumerate(sentences) if _result_number(sentence))
+            if len(sentences)==1 and len(text)<105 and h>240:
+                y+=STEP*math.floor((h-192)/(2*STEP))
+                h=192
             height = STEP * math.floor((h - 80) / (STEP * len(sentences)))
             for i, sentence in enumerate(sentences):
                 if i == measured:
                     # A result in a supporting observation belongs beside that observation.
-                    self.text("measure", _result_number(sentence), (x, y, w, 72), 28, True,
+                    self.text("measure", _measure_caption(sentence), (x, y, w, 72), 28, True,
                               self.accent, panel=CARD, inset=8)
                     y += 80
                 name = "claim" if i == 0 else "detail%d" % (i - 1)
@@ -862,9 +877,9 @@ class _Page:
 
     def locate(self, locator):
         if locator:
-            item = scene_mod._text_item("locator", MARGIN, self.bottom + 32, locator, 9, fill=MUTED)
+            item = scene_mod._text_item("locator", MARGIN, self.bottom + 32, locator, 11 if locator.startswith(("Source ","材料 ")) else 9, fill=MUTED)
             width = self.w - 2 * MARGIN
-            if self.metrics.width(locator, 9) > width:
+            if self.metrics.width(locator, 11 if locator.startswith(("Source ","材料 ")) else 9) > width:
                 raise InputIssue("constraint_conflict", "证据定位超出页脚宽度。", locator=locator)
             item.update(w=width, box=[MARGIN, self.bottom + 16, width, 24])
             self.items.append(item)
@@ -1207,6 +1222,12 @@ def _slide_items(slide, idx, profile, metrics, canvas, figure, history, contrast
     footer = _citation(ev) if discussion or (profile.get("id")=="p6" and slide.get("paper_report")) else ev.get("locator")
     if contrast_limit and slide.get("discussion") == contrast_limit:
         footer += "  ·  " + _citation(slide["note_evidence"])
+    # Full machine locators remain in the evidence manifest and speaker notes.
+    loc=re.fullmatch(r"S(\d+):p(\d+)#b(\d+)",footer or "")
+    if loc and not discussion and not slide.get("paper_report"):
+        src_no,page_no,block_no=map(int,loc.groups())
+        footer=(f"材料 {src_no}  ·  第 {page_no} 页  ·  第 {block_no} 段" if re.search(r"[一-鿿]",text)
+                else f"Source {src_no}  ·  Page {page_no}  ·  Block {block_no}")
     page.locate(footer)
     title = " ".join(it["s"] for it in page.items if it["id"].startswith("claim_") and it["t"] == "text")
     if layout != "number" and len(title.split()) > 12:
@@ -1424,6 +1445,177 @@ def run(profile: dict, input_dir: str, out_dir: str, work_dir: str, stage: str =
     return runner_mod.guard(_run, profile, input_dir, out_dir, work_dir, stage, cim_path, quiet)
 
 
+def _budget_part(field,text,match):
+    """Distinguish a total from ranges, page references and time allocated to a segment."""
+    left=text[max(0,match.start()-70):match.start()].rstrip()
+    right=text[match.end():match.end()+45].lstrip()
+    unit=r"(?:页|slides?\b)" if field=="slide_count" else r"(?:分钟|min(?:utes?)?\b)"
+    if re.match(r"(?:至|到|[-~～—–]|to\b|or\b|and up\b)\s*\d",right,re.I):
+        return True
+    if re.search(r"(?:\bbetween\s+|从)\d+(?:\.\d+)?\s*(?:"+unit+r")?\s*(?:and|至|到)\s*$",left,re.I):
+        return True
+    if re.search(r"(?:\d\s*(?:"+unit+r")?\s*(?:[-~～—–]|至|到|to|or)|至少|最多|不超过|不少于|约|不做|不要|\b(?:not|per|about|at most|at least|up to|appendix))\s*[:：]?$",left,re.I):
+        return True
+    if re.match(r"(?:以内|以上|以下|左右|之内|附录|/|per\b|each\b|or\b)",right,re.I):
+        return True
+    if field=="slide_count":
+        return bool(re.search(r"(?:第|附录|参见|详见|见)\s*(?:\d+\s*页?\s*[、，,和与及]\s*)*$",left))
+    segment=r"(?:每页|单页|另加|问答|提问|答疑|讨论环节|q\s*&\s*a|questions?|discussion|each slide|per slide)"
+    if re.search(segment+r"\s*(?:(?:时间|环节|时长|部分|预留|留出|需要|安排|用时|用|为|占|共|需|takes?|lasts?|duration|time|for)\s*)*[:：]?$",left,re.I):
+        return True
+    return bool(re.match(r"(?:(?:的|用于|留给|供|for|of|to|the)\s*)*"+segment,right,re.I))
+
+
+def _brief_budget(constraints, texts):
+    """Fill absent totals only. Keep explicit constraints and retain the text span."""
+    filled={}
+    for key,pattern in (("slide_count",r"(\d{1,3})[ -]*(?:页|slides?\b)"),
+                        ("duration_min",r"(\d{1,3}(?:\.\d+)?)[ -]*(?:分钟|minutes?\b|min\b)")):
+        if key in constraints:
+            continue
+        hits=[]
+        for origin,text in texts:
+            if not isinstance(text,str):
+                continue
+            for match in re.finditer(r"(?<![\d.])"+pattern,text,re.I):
+                lead=text[max(0,match.start()-25):match.start()].rstrip()
+                if _budget_part(key,text,match):
+                    continue
+                if not (not lead or re.search(r"(?:[、，,;；。\n：:]|总计|共|时长|演讲|主讲|报告|控制在|限时|用时|成|制作|请做|安排|需要|为|用|含|总长|(?:^|\s)(?:a|an|in|of|for|use|make|create|produce|exactly|total|duration|lasts|with|prepare|and))$",lead,re.I)):
+                    continue
+                value=int(match[1]) if key=="slide_count" else float(match[1])
+                if value>0:
+                    hits.append(dict(value=value,source=origin,quote=match[0],start=match.start(),end=match.end()))
+        if len({h["value"] for h in hits})==1:
+            constraints[key]=hits[0]["value"]
+            filled[key]=hits
+    return filled
+
+
+def _reserve_qa(constraints,texts,origins):
+    """Treat explicit inclusive and additional Q&A requests differently."""
+    if "duration_min" not in constraints:
+        return None
+    minutes=r"(?P<num>\d{1,3}(?:\.\d+)?)\s*(?:分钟|minutes?\b|min\b)"
+    questions=r"(?:问答|提问|答疑|q\s*&\s*a\b|questions?\b)"
+    requests=[]
+    for source,text in texts:
+        if not isinstance(text,str):
+            continue
+        for pattern in (minutes+r"\s*(?:的|用于|用于现场|for\s+|of\s+)?"+questions,
+                        questions+r"\s*(?:时间|环节)?\s*(?:用|为|时长|占|预留|:|：)?\s*"+minutes):
+            for m in re.finditer(pattern,text,re.I):
+                lead=text[max(0,m.start()-48):m.start()].rstrip()
+                if re.search(r"\d\s*(?:至|到|[-–~]|to|or)$|(?:不含|不包括|不设|no|without|up to|at least|最多|至少)$",lead,re.I):
+                    continue
+                if re.match(r"\s*(?:以内|左右|以上|以下|至|到|[-–~])",text[m.end():]):
+                    continue
+                extra=bool(re.search(r"(?:另加|另留|另用|外加|另|另外|再加|plus|additional|extra|\+)\s*$",lead,re.I))
+                inclusive=bool(re.search(r"(?:包括|包含|含|其中|预留|including|includes|with)\s*$",lead,re.I))
+                if not extra and not inclusive:
+                    inclusive=bool(re.search(r"总时长|总共|共计|\btotal\b",lead,re.I))
+                if extra or inclusive or ("duration_min" in origins and re.search(r"演讲|主讲|\btalk\b",lead,re.I)):
+                    requests.append(dict(value=float(m['num']),source=source,start=m.start(),end=m.end(),quote=m[0],
+                        scope="extra" if extra else "included" if inclusive else "unclear"))
+    if not requests:
+        return None
+    origins["qa_request"]=requests
+    values={(r["scope"],r["value"]) for r in requests}
+    if len(values)!=1 or requests[0]["scope"]=="unclear":
+        return "工单未明确问答是否计入总时长，或存在多种安排。请核对主讲时间，并用 duration_min 指定含问答总时长、qa_minutes 指定问答时长。"
+    scope,value=values.pop()
+    if "qa_minutes" in constraints:
+        try:
+            if float(constraints["qa_minutes"])!=value:
+                return "文字问答时长与 qa_minutes 不符。本稿按显式配置编排。"
+        except (ValueError,TypeError):
+            return "请确认 qa_minutes 的数值。"
+    constraints.setdefault("qa_minutes",value)
+    if scope=="extra" and "duration_min" in origins:
+        origins["talk_minutes"]=origins.pop("duration_min")
+        constraints["duration_min"]=round(constraints["duration_min"]+value,6)
+    return None
+
+
+def _named_presentations(root, case, constraints, mode):
+    """Bind explicit filenames before guessing by generic master names."""
+    from pathlib import Path
+    from .runner import _read_text
+    folder=Path(root).resolve()
+    texts=[case.get("task"),_read_text(os.path.join(root,"task.md"))]
+    brief="\n".join(t for t in texts if isinstance(t,str)).replace("\\","/")
+    preferred={}
+    excluded=set()
+    files=[]
+    for path in folder.rglob("*"):
+        if (path.suffix.lower() not in (".pptx",".potx") or path.name.startswith("~$")
+            or not path.is_file() or not path.resolve().is_relative_to(folder)):
+            continue
+        files.append(path.relative_to(folder).as_posix())
+    # Resolve named inputs even if they are absent. A different file is never a substitute.
+    directive = (r"(?P<role>原稿|初稿|原件|原始文件|编辑|保留|套用模板|模板|母版|套用|使用|"
+                 r"\b(?:original(?: deck)?|source(?: deck)?|edit|master|template|apply|use|migrate|adapt))"
+                 r"[\s:：]*(?:[“‘《\x60\"'](?P<quoted>[^”’》\x60\"'\n]+?\.p[op]tx)[”’》\x60\"']|"
+                 r"(?P<simple>[\w./-]+?\.p[op]tx)(?![A-Za-z0-9_/-]))")
+    for hit in re.finditer(directive,brief,re.I):
+        if re.search(r"(?:禁止|不要|勿|不用|避免|忽略|无需|do not|don't|avoid)\s*$",brief[:hit.start()],re.I):
+            continue
+        path=(hit["quoted"] or hit["simple"]).removeprefix("./")
+        if any(re.match(re.escape(name)+r"(?![A-Za-z0-9_/-])",brief[hit.start("simple"):],re.I)
+               for name in files) and hit["simple"]:
+            continue
+        candidates=[f for f in files if f.casefold()==path.casefold() or Path(f).name.casefold()==path.casefold()]
+        if len(candidates)>1:
+            raise InputIssue("constraint_conflict","存在同名演示文稿，请写出相对路径。",candidates=candidates)
+        if not candidates:
+            source=mode=="edit" or re.fullmatch(r"原稿|初稿|原件|原始文件|编辑|保留|original.*|source.*|edit|migrate|adapt",hit["role"],re.I)
+            code="missing_input:starting_deck" if source else "missing_input:template"
+            raise InputIssue(code,"工单指定的文件不存在，请补齐原件或更正路径。",file=path)
+    named=set()
+    for name in files:
+        aliases=[name]
+        if "/" in name and sum(Path(f).name.casefold()==Path(name).name.casefold() for f in files)==1:
+            aliases.append(Path(name).name)
+        for alias in aliases:
+            for m in re.finditer(r"(?<![A-Za-z0-9_./-])"+re.escape(alias)+r"(?![A-Za-z0-9_/-])",brief,re.I):
+                left=brief[max(0,m.start()-50):m.start()].rstrip(" \t:：\x60\"'“‘《")
+                right=brief[m.end():m.end()+34].lstrip(" \t\x60\"'”’》")
+                if re.search(r"(?:不要使用|不用|不要用|禁止使用|勿用|忽略|无需|do not use|ignore|avoid|instead of)$",left,re.I):
+                    excluded.add(name)
+                    continue
+                named.add(name)
+                role=None
+                if re.search(r"(?:原稿|原件|初稿|原始文件|保留|编辑|source(?: deck)?|original(?: deck)?|edit|migrate|adapt)$",left,re.I):
+                    role="source_deck"
+                elif (name.lower().endswith(".potx") or re.search(r"(?:模板|母版|套用|template|master|apply)$",left,re.I)
+                      or re.match(r"(?:作为|为|作)(?:目标)?(?:模板|母版)|as (?:the )?(?:template|master)\b",right,re.I)):
+                    role="template"
+                if role:
+                    preferred.setdefault(role,set()).add(name)
+    roles=("source_deck",) if mode=="edit" else ("template","source_deck") if mode=="template" else ("template",)
+    for role in roles:
+        if constraints.get(role):
+            requested=str(constraints[role]).replace("\\","/").removeprefix("./")
+            named_role=preferred.get(role,set())
+            if requested in excluded or (named_role and named_role!={requested}):
+                raise InputIssue("constraint_conflict","工单与配置指定的文件不一致。",candidates=sorted(named_role|{requested}))
+            continue
+        other="template" if role=="source_deck" else "source_deck"
+        choices=preferred.get(role,set())-{constraints.get(other)}
+        if not choices and role=="template" and mode!="edit":
+            choices=named-excluded-preferred.get(other,set())-{constraints.get(other)}
+        elif not choices and role=="source_deck" and (mode=="edit" or (mode=="template" and constraints.get("template"))):
+            choices={n for n in named-excluded-preferred.get(other,set())-{constraints.get(other)} if n.lower().endswith(".pptx")}
+        if len(choices)==1 and not choices & excluded:
+            constraints[role]=next(iter(choices))
+        elif len(choices)>1 or (choices & excluded) or (excluded and not choices and role==roles[0]):
+            raise InputIssue("constraint_conflict",f"无法唯一确认 {role}，请在 constraints 中指定文件。",candidates=sorted(choices))
+    if mode=="template" and constraints.get("source_deck") and constraints.get("source_deck")==constraints.get("template"):
+        raise InputIssue("constraint_conflict","原始文件和目标模板不能相同。")
+    case["constraints"]=constraints
+    return excluded
+
+
 def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     t0 = time.time()
     ensure_dir(out_dir)
@@ -1434,11 +1626,32 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     if profile.get("id")=="p6" and (constraints.get("source_deck") or case.get("source_deck")):
         constraints.setdefault("source_deck",case.get("source_deck"))
         mode = "edit"
+    budget_sources={}
+    budget_warning=None
+    if profile.get("id")=="p6" and not mode:
+        from .runner import _read_text
+        texts=[("case.task",case.get("task")),("task.md",_read_text(os.path.join(input_dir,"task.md")))]
+        budget_sources=_brief_budget(constraints,texts)
+        budget_warning=_reserve_qa(constraints,texts,budget_sources)
+        case["constraints"]=constraints
+    excluded = _named_presentations(input_dir,case,constraints,mode)
+    # An explicit revision must never silently select the default plan.
+    if cim_path is not None:
+        key="edits" if mode=="edit" else "slides"
+        if not os.path.isfile(cim_path):
+            raise InputIssue("missing_input:cim","指定的校订文件不存在，未使用默认方案。请核对 --cim 的绝对路径。")
+        try:
+            reviewed=read_json(cim_path,None)
+        except (ValueError,OSError):
+            reviewed=None
+        rows=reviewed.get(key) if isinstance(reviewed,dict) else None
+        if not isinstance(rows,list) or not rows or not all(isinstance(r,dict) and r for r in rows):
+            raise InputIssue("parse_error:cim",f"校订文件需提供非空 {key} 对象列表。已停止，未替换原稿。")
     if mode in ("edit", "template"):
         from . import native_tasks
         from .runner import _read_text
         brief = _read_text(os.path.join(input_dir, "task.md"))
-        native_tasks.resolve(input_dir, constraints, mode, brief)
+        native_tasks.resolve(input_dir, constraints, mode, brief, excluded)
         case["constraints"] = constraints
     cached = os.path.isfile(os.path.join(work_dir, "deck.json")) and profile.get("spec_mode") != "rules"
     text_only = not (mode or cim_path or cached) and stage == "auto"
@@ -1453,6 +1666,8 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                  if mode == "template" and constraints.get("source_deck") and not cim_path else None)
     require_material(materials)
     issue = material_issue(materials)
+    if budget_warning and not issue:
+        issue=InputIssue("constraint_conflict",budget_warning)
     try:
         count = float(constraints.get("slide_count", 1))
         minutes = float(constraints.get("duration_min", 1))
@@ -2099,6 +2314,7 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                "legend": [], "zones": []}, None, artifacts, checks,
         {"deck": {"slides": len(slides), "minutes": total_min,
                   "minutes_budget": constraints.get("duration_min"),
+                  **({"budget_sources":budget_sources} if budget_sources else {}),
                   **({k: spec[k] for k in ("qa_minutes", "talk_minutes", "qa_window")} if "talk_minutes" in spec else {})},
          "checks": {k: v.get("checks") for k, v in checks.items() if isinstance(v, dict)}},
         materials, status, _uncertainty(materials, checks, constraints, slides),
@@ -2192,6 +2408,8 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                     notices.append(f"- 第 {page['page']} 页复测 {page['seconds']:g} 秒，超出 {page['over_seconds']:g} 秒。")
     if profile.get("id")=="p6":
         from .runner import _read_text
+        if budget_warning:
+            notices.append(budget_warning)
         # Never reinterpret a Q&A allocation as the requested talk duration.
         for field, pattern in (("slide_count", r"(?<![\d.])(\d+)[ -]*(?:slides?\b|页)"),
                                ("duration_min", r"(?<![\d.])(\d+(?:\.\d+)?)[ -]*(?:minutes?\b|min\b|分钟)")):
@@ -2200,11 +2418,12 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                 continue
             for origin,text in [("case.task",case.get("task","")),("task.md",_read_text(os.path.join(input_dir,"task.md")))]:
                 for match in re.finditer(pattern,str(text),re.I):
+                    if _budget_part(field,str(text),match):
+                        continue
                     value=float(match[1])
                     if value==float(budget):
                         continue
-                    if field=="duration_min" and (value in (spec.get("talk_minutes"),constraints.get("qa_minutes"))
-                             or re.search(r"q\s*&\s*a|问答|答疑",str(text)[max(0,match.start()-9):match.end()+10],re.I)):
+                    if field=="duration_min" and value in (spec.get("talk_minutes"),constraints.get("qa_minutes")):
                         continue
                     note = f"核对 {origin} 的 {match[0]}，本稿按 constraints.{field} = {budget} 编排。"
                     notices.append(note)
@@ -2226,9 +2445,12 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     write_text(os.path.join(out_dir, "selfcheck.md"), _selfcheck_md(sc))
     result["qa"]["seconds"] = round(time.time() - t0, 3)
     write_json(os.path.join(out_dir, "result.json"), result)
-    write_json(os.path.join(work_dir, "run.json"),
-               {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
-                "finished": now_iso()})
+    try:
+        write_json(os.path.join(work_dir, "run.json"),
+                   {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
+                    "finished": now_iso()})
+    except OSError as exc:
+        print("Optional run log unavailable:",type(exc).__name__)
     return result
 
 
@@ -2404,7 +2626,11 @@ def _notes_md(slides, label_sources=False) -> str:
 
 
 def _outline_md(slides, total, budget, qa_window=None, qa_backup=None) -> str:
-    lines = ["# Outline", "", "Total: %.1f min (budget %s)" % (total, budget), "",
+    summary="Total: %.1f min (budget %s)" % (total, budget)
+    if qa_window:
+        end=qa_window["end_min"]
+        summary=f"Talk {total:g} min + Q&A {end-qa_window['start_min']:g} min = {end:g} min total"
+    lines = ["# Outline", "", summary, "",
              "| # | claim | min | evidence |", "|---|---|---|---|"]
     for i, s in enumerate(slides, 1):
         ev = s.get("evidence") or {}

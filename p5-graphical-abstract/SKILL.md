@@ -9,6 +9,10 @@ description: 为图形摘要、graphical abstract 或研究亮点图绘制问题
 
 **入口文件** [`p5-graphical-abstract/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p5-graphical-abstract/SKILL.md)
 
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+先按相对路径区分摘要原文和数据表，再核对摘要图里的每项结论、统计单位和引文。若同名表的步骤重复，先查明版本和各自用途，避免将重复材料当成独立结果。
+
 ## 先判断研究设计与比较范围
 
 若结果是“甲组 > 乙组 = 丙组”这类连续比较或“甲组比乙组高”，逐一核对相邻组的名称、时间、条件、测量方法和原值。排序符号不计入组名的六词上限。遇到相等读数但声称严格大小、错组或跨条件比较，检查 `qa.comparison_issues[].failed_pair` 的序位、左右组和原符号。未通过的结论不能当作事实绘制。对仍可直接比较的原始读数保留图示，原句与来源存入问题记录。
@@ -31,7 +35,11 @@ description: 为图形摘要、graphical abstract 或研究亮点图绘制问题
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work --source-svg original.svg --revision-plan /app/work/plan.json
 ```
 
-计划为 JSON 对象，`evidence` 按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
+文字摘要需同时记录各组读数和时长。某组既有照度等读数又有 min 时，分钟作为时间条件参与核对。只比较分钟时保留为主读数。比较被阻断时检查各组的原句、时长和单位。已画出共轴条形的读数不能局部改字，需用勘误核对数据、结论和量程，再重建比较图并与原稿并列复核。
+
+文字校订可引用可搜索的 PDF。例如证据项 `{"file":"inspection.pdf","page":2,"quote":"Probe T2 read 24.8 °C."}` 表示第二页的唯一引文。页码从 1 开始，原句须落在一个文本块内，空白按单空格处理。用 `edit_log.json` 里的文件哈希、页码、块序号和字符范围核对原件。扫描页或重复引文需补证。父文字只有一条独立的 `tspan` 链时可按父 ID 修改，多个片段需精确指向目标。
+
+计划为 JSON 对象，`evidence` 引用文本时按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
 
 ```bash
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work
@@ -89,3 +97,7 @@ XLSX 输入使用各工作表首个非空行作为表头。程序读取列名匹
 ## 原图数值勘误的复核
 
 勘误的引文应包括对象名、读数和单位。检查原图与修改记录中的元素路径、旧值和新值。对于数字开头的文本，原图已有 data-subject、data-series 或明确同行同列名称时，核对能识别的对象名与读数是否相符，成功绑定会在修改项留下 reading_owner。引文来自其他行列或读数被明确否定时应回到原始记录。没有绑定记录时请单独确认对象，尤其是合并单元格、多层变换、重复数值与有歧义的对照句。不要据此改动未指定元素。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查问题、方法、结果与比较冲突。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

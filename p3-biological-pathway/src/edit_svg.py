@@ -49,7 +49,15 @@ def element(tree, edit):
         matches = tree.xpath(f"//*[@{key}=$s]", s=edit[key])
     if len(matches) != 1:
         raise ValueError(f"selector {key}={edit[key]!r} matched {len(matches)} elements")
-    return matches[0]
+    node = matches[0]
+    if edit.get("field") == "#text" and etree.QName(node).localname in {"text","tspan"}:
+        while len(node):
+            if (len(node)!=1 or not isinstance(node[0].tag,str) or
+                    etree.QName(node[0]).localname!="tspan" or
+                    (node.text or "").strip() or (node[0].tail or "").strip()):
+                raise ValueError("Mixed or multiple text runs: select the precise tspan")
+            node = node[0]
+    return node
 
 
 def assign(node, field, value):
@@ -132,22 +140,50 @@ def _check_cut(context, start, end, text):
             raise ValueError("A shortened label must retain the source qualifier")
 
 
+def evidence_lines(raw, reference):
+    if Path(reference["file"]).suffix.lower() != ".pdf":
+        return raw.decode("utf-8-sig").splitlines()
+    import pymupdf
+    page = reference.get("page")
+    try:
+        with pymupdf.open(stream=raw, filetype="pdf") as doc:
+            if type(page) is not int or not 1 <= page <= len(doc):
+                raise ValueError("Specify an existing 1-based PDF page")
+            return [" ".join(block[4].split()) for block in doc[page-1].get_text("blocks",sort=True)
+                    if block[6] == 0 and block[4].strip()]
+    except (pymupdf.FileDataError, RuntimeError, pymupdf.EmptyFileError) as exc:
+        raise ValueError("Cannot extract PDF evidence. Check the source PDF and its text layer.") from exc
+
+
 def verify_evidence(reference, material_dir):
     rel = Path(reference["file"])
     path = (material_dir / rel).resolve()
     if rel.is_absolute() or not path.is_relative_to(material_dir.resolve()):
         raise ValueError("Reference a material file inside the plan directory")
     raw = path.read_bytes()
-    lines = raw.decode("utf-8-sig").splitlines()
-    line = reference["line"]
+    lines = evidence_lines(raw, reference)
+    line = reference.get("line")
     quote = reference["quote"]
-    if not isinstance(line, int) or not 1 <= line <= len(lines) or not isinstance(quote, str) or not quote.strip():
+    pdf = rel.suffix.lower() == ".pdf"
+    if pdf or "line" not in reference:
+        if not isinstance(quote,str) or not quote.strip():
+            raise ValueError("Supply the exact source quote")
+        if pdf:
+            quote = " ".join(quote.split())
+        hits = [j for j,t in enumerate(lines,1) if quote in t]
+        if len(hits)!=1:
+            raise ValueError("Need one unique searchable quote on the specified page or in the text file")
+        line = hits[0]
+        reference = dict(reference, line=line, quote=quote)
+        if pdf:
+            reference.update(block=line, offset_basis="whitespace-normalized text block in page reading order")
+    if type(line) is not int or not 1 <= line <= len(lines) or not isinstance(quote, str) or not quote.strip():
         raise ValueError("Evidence requires a valid 1-based line number and a nonempty quote")
     start = lines[line - 1].find(quote)
     if start < 0:
         raise ValueError(f"Quote differs from {rel}:{line}")
     context = lines[line-1]
-    if context.count(quote)>1:
+    if context.find(quote,start+1)>=0:
         raise ValueError("Ambiguous quote on the selected line. Include distinguishing context.")
     _check_cut(context,start,start+len(quote),quote)
     prefix = context[:start].rstrip()
@@ -163,7 +199,14 @@ def reading_owner(node, edit, ref, directory):
     value = (edit.get("after") or "").strip()
     if edit.get("field") != "#text" or not re.match(r"^[+−-]?(?:\d|\.\d)", value):
         return None
-    context = (directory / ref["file"]).read_text("utf-8-sig").splitlines()[ref["line"] - 1]
+    raw = (directory / ref["file"]).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
+        raise ValueError("Evidence changed during revision")
+    context = evidence_lines(raw, ref)[ref["line"] - 1]
+    explicit = node.get("data-subject") or node.get("data-series")
+    while etree.QName(node).localname=="tspan" and node.getparent() is not None:
+        node = node.getparent()
+        explicit = explicit or node.get("data-subject") or node.get("data-series")
     rx = r"\s+".join(map(re.escape, value.split()))
     rx = re.sub(r"(?<=\d)\\s\+", lambda m: r"\s*", rx)
     spans = list(re.finditer(r"(?<![A-Za-z0-9.+−-])" + rx +
@@ -182,7 +225,7 @@ def reading_owner(node, edit, ref, directory):
         label="".join(sibling.itertext()).strip()
         if 1<len(label)<=52 and not re.match(r"^[+−-]?(?:\d|\.\d)",label):
             labels.append((sibling,label))
-    owner = (node.get("data-subject") or node.get("data-series") or "").strip()
+    owner = (explicit or "").strip()
     origin = "attribute"
     if not owner:
         for key,other in (("x","y"),("y","x")):
@@ -216,8 +259,11 @@ def reading_owner(node, edit, ref, directory):
         if re.search(r"(?:\b(?:not|never|no|without|neither|isn't|wasn't|didn't)\b|并非|不是|未记录|未测得|未显示|未达到|不为|没有|不等于|非为)[^\d,，;；。]{0,48}$",clause,re.I):
             raise ValueError("The cited reading is negated. Check the complete source sentence.")
         prior=[m for m in named if boundary<=m.start()<pos]
-        if prior:
-            actual=prior[-1].group()
+        end = ref["char_start"] + span.end()
+        suffix = [m for m in named if m.start()>=end and
+                  re.fullmatch(r"\s+(?:for|of|from)\s+(?:the\s+)?",context[end:m.start()],re.I)]
+        if suffix or prior:
+            actual=(suffix[0] if suffix else prior[-1]).group()
             if actual.casefold()!=owner.casefold():
                 raise ValueError("The source reading names a different row or column: "+actual+" / "+owner)
             found.append(dict(subject=owner,binding=origin,source_offset=pos))
@@ -308,7 +354,7 @@ def add_contract(result, case):
         elif row["handler"] in DELIVERIES:
             value=delivery_value(row["handler"],result["artifacts"],result["export_checks"],
                                  result["sources"],result["change_log"],field)
-            result[field]=value
+            result[field]=value or {"status":"unresolved","field":field}
             if value and (field!="导出件" or (value["files"] and value["checks"])):
                 answered+=1
             else:
@@ -755,7 +801,8 @@ def revise(args, case):
             key = next(k for k in ("id", "data-el", "text", "match") if k in edit)
             ref = edit["source"]
             notes.append(f"- {key}={edit[key]} · {edit['field']} · {edit['before']} → {edit['after']}"
-                         f"（{ref['file']} 第 {ref['line']} 行）")
+                         + (f"（{ref['file']} 第 {ref['page']} 页 · 文本块 {ref['block']}）"
+                            if Path(ref["file"]).suffix.lower()==".pdf" else f"（{ref['file']} 第 {ref['line']} 行）"))
         (stage / "notes.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
         publish(stage, args.out)
         return result
@@ -777,7 +824,11 @@ def run_case(case, input_dir, out_dir, stage="auto"):
         default = 72 if "min_dpi" in constraints else 600
         dpi = resolve_dpi(constraints,default,1200,72)
         if stage != "prepare":
-            return revise(SimpleNamespace(source=paths[0], plan=paths[1], out=out, dpi=int(dpi)), case)
+            from kernel.reliability import check_declared_files
+            result=revise(SimpleNamespace(source=paths[0], plan=paths[1], out=out, dpi=int(dpi)), case)
+            check_declared_files(case,base,result)
+            dump(out/"result.json",result)
+            return result
         status, code, reason = "prepared", None, "已定位原稿与修订计划，正式构建时核对引文与旧值。"
     except InputIssue as exc:
         status, code, reason = "failed", exc.code, str(exc)

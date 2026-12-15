@@ -1,114 +1,112 @@
 {
-  "_note": "Agent-authored deck spec for the self-built fixture: 10 slides, 12 minutes, one claim per slide, every claim carries a quotable source. Not an official answer.",
+  "_note": "Self-built practice input. Claims are verbatim excerpts of material.md. Figure mentions are citations only. No official test data.",
   "title": "A VHL-dependent negative feedback loop limits HIF-1alpha signalling",
-  "meta": {"producer": "agent", "minutes": 12, "audience": "lab meeting"},
+  "meta": {
+    "producer": "agent",
+    "minutes": 12,
+    "audience": "lab meeting"
+  },
   "slides": [
     {
-      "no": 1, "kind": "claim", "minutes": 1.0,
-      "claim": "Hypoxic endothelial cells stabilise HIF-1alpha — and then switch it off again",
-      "bullets": [
-        "Question: what limits the hypoxic response once oxygen is restored?",
-        "System: HUVEC, 1% O2 for 24 h vs 21% O2 controls",
-        "Claim: a VHL-dependent negative feedback loop closes the response"
-      ],
-      "evidence": {"quote": "We further find that HIF-1alpha activates transcription of VHL, the E3 ligase that targets HIF-1alpha for degradation, forming a negative feedback loop that limits the hypoxic response.", "figure": "Abstract"},
-      "notes": "开场先给结论，不铺垫背景。听众是同实验室同学，HIF 通路不用从头讲，把时间留给“为什么需要这个负反馈”。"
+      "no": 1,
+      "kind": "claim",
+      "claim": "Endothelial cells adapt to low oxygen by stabilizing the transcription factor HIF-1alpha.",
+      "evidence": {
+        "quote": "Endothelial cells adapt to low oxygen by stabilizing the transcription factor HIF-1alpha."
+      },
+      "notes": "用原段落交代本页结论的背景。下面补充研究背景。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 2, "kind": "claim", "minutes": 1.2,
-      "claim": "Normoxia: PHD2 hydroxylates HIF-1alpha, VHL binds it, the proteasome removes it",
-      "bullets": [
-        "PHD2 hydroxylates Pro402 and Pro564",
-        "Hydroxylated HIF-1alpha is bound by VHL",
-        "VHL targets HIF-1alpha for proteasomal degradation"
-      ],
-      "evidence": {"quote": "Under normoxia (21% O2) the prolyl hydroxylase PHD2 hydroxylates HIF-1alpha at Pro402 and Pro564.", "figure": "Fig. 3A"},
-      "notes": "这一页是“关闭态”的基线。强调修饰位点，因为后面要讲修饰决定结合。不要在这里展开 VHL 的结构。"
+      "no": 2,
+      "kind": "claim",
+      "claim": "Here we show that in human umbilical vein endothelial cells (HUVEC) cultured at 1% O2 for 24 h, HIF-1alpha protein accumulates and moves into the nucleus, where it activates transcription of VEGFA and LDHA.",
+      "evidence": {
+        "quote": "Here we show that in human umbilical vein endothelial cells (HUVEC) cultured at 1% O2 for 24 h, HIF-1alpha protein accumulates and moves into the nucleus, where it activates transcription of VEGFA and LDHA."
+      },
+      "notes": "用原段落交代本页结论的背景。下面补充研究背景。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 3, "kind": "claim", "minutes": 1.2,
-      "claim": "Hypoxia removes the hydroxylation mark, so HIF-1alpha accumulates in the cytosol",
-      "bullets": [
-        "1% O2 for 24 h reduces PHD2 activity",
-        "Hydroxylation is lost and VHL binding fails",
-        "HIF-1alpha protein accumulates"
-      ],
-      "evidence": {"quote": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity, so hydroxylation is lost, VHL binding fails, and HIF-1alpha protein accumulates in the cytosol.", "figure": "Fig. 3B"},
-      "notes": "注意时间单位：24 h 是固定处理时长，不是动力学结论。如果被问到动力学，说明我们只取了一个时间点。"
+      "no": 3,
+      "kind": "claim",
+      "claim": "We further find that HIF-1alpha activates transcription of VHL, the E3 ligase that targets HIF-1alpha for degradation, forming a negative feedback loop that limits the hypoxic response.",
+      "evidence": {
+        "quote": "We further find that HIF-1alpha activates transcription of VHL, the E3 ligase that targets HIF-1alpha for degradation, forming a negative feedback loop that limits the hypoxic response."
+      },
+      "notes": "用原段落交代本页结论的背景。下面补充研究背景。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 4, "kind": "figure", "minutes": 1.6,
-      "claim": "The pathway, in one picture: two states, one feedback edge",
-      "bullets": [],
-      "caption": "Figure 3 — normoxic degradation (A) and the hypoxic feedback loop (B). T-bar = inhibition or degradation; dashed = undetermined link.",
-      "evidence": {"quote": "Figure 3. A VHL-dependent negative feedback loop in hypoxic endothelial cells.", "figure": "Fig. 3"},
-      "notes": "停在这页讲图。先指左边（降解），再指右边（反馈），最后指出虚线：VEGFR2 回到 HIF 的这条路我们没做出来。"
+      "no": 4,
+      "kind": "claim",
+      "claim": "All protein-level comparisons below were made against normoxic controls (21% O2).",
+      "evidence": {
+        "quote": "All protein-level comparisons below were made against normoxic controls (21% O2)."
+      },
+      "notes": "用原段落交代本页结论的背景。下面补充研究背景。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 5, "kind": "claim", "minutes": 1.2,
-      "claim": "In the nucleus HIF-1alpha binds ARNT and activates VEGFA, LDHA and VHL",
-      "bullets": [
-        "HIF-1alpha translocates into the nucleus",
-        "HIF-1alpha/ARNT activates VEGFA and LDHA",
-        "The same complex also activates VHL"
-      ],
-      "evidence": {"quote": "In the nucleus HIF-1alpha binds the aryl hydrocarbon receptor nuclear translocator ARNT and the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA.", "figure": "Fig. 3B"},
-      "notes": "这里三个靶基因并列，不是先后关系。讲的时候用手比一下“同一复合物”，避免听众以为 VHL 是次级转录。"
+      "no": 5,
+      "kind": "claim",
+      "claim": "Under normoxia (21% O2) the prolyl hydroxylase PHD2 hydroxylates HIF-1alpha at Pro402 and Pro564.",
+      "evidence": {
+        "quote": "Under normoxia (21% O2) the prolyl hydroxylase PHD2 hydroxylates HIF-1alpha at Pro402 and Pro564."
+      },
+      "notes": "用原段落交代本页结论的背景。下面补充研究背景。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 6, "kind": "claim", "minutes": 1.2,
-      "claim": "The transcriptional readout is modest but reproducible: 2.4-fold VEGFA",
-      "bullets": [
-        "VEGFA mRNA 2.4-fold vs normoxic controls",
-        "n = 3 independent donors, P = 0.003",
-        "LDHA activity increased but was not quantified"
-      ],
-      "evidence": {"quote": "VEGFA mRNA increased 2.4-fold relative to normoxic controls (mean of n = 3 independent donors, P = 0.003, two-tailed t-test).", "figure": "Results 2.2"},
-      "notes": "主动交代样本量小。LDHA 只有活性、没有定量，这一点如果被问要承认，不要含糊过去。"
+      "no": 6,
+      "kind": "claim",
+      "claim": "Hydroxylated HIF-1alpha is bound by the von Hippel-Lindau protein VHL, and VHL targets HIF-1alpha to the proteasome for degradation.",
+      "evidence": {
+        "quote": "Hydroxylated HIF-1alpha is bound by the von Hippel-Lindau protein VHL, and VHL targets HIF-1alpha to the proteasome for degradation."
+      },
+      "notes": "用原段落交代本页结论的背景。下面补充研究背景。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 7, "kind": "claim", "minutes": 1.4,
-      "claim": "Newly made VHL degrades HIF-1alpha: the loop closes",
-      "bullets": [
-        "HIF-1alpha/ARNT activates VHL transcription",
-        "New VHL binds hydroxylated HIF-1alpha",
-        "HIF-1alpha limits its own accumulation"
-      ],
-      "evidence": {"quote": "Newly synthesized VHL protein binds hydroxylated HIF-1alpha and promotes its degradation, so that HIF-1alpha limits its own accumulation.", "figure": "Fig. 3B"},
-      "notes": "这是全篇的核心。强调“需要先恢复羟化”这个前提，否则新合成的 VHL 也结合不上。"
+      "no": 7,
+      "kind": "claim",
+      "claim": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity, so hydroxylation is lost, VHL binding fails, and HIF-1alpha protein accumulates in the cytosol.",
+      "evidence": {
+        "quote": "Exposure to hypoxia (1% O2 for 24 h) reduces PHD2 activity, so hydroxylation is lost, VHL binding fails, and HIF-1alpha protein accumulates in the cytosol."
+      },
+      "notes": "用原段落交代本页结论的背景。下面补充研究背景。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 8, "kind": "claim", "minutes": 1.2,
-      "claim": "Secreted VEGFA signals back through VEGFR2 — but the return path is undetermined",
-      "bullets": [
-        "VEGFA is secreted into the extracellular space",
-        "It activates VEGFR2 on the same cell (autocrine)",
-        "The route from VEGFR2 back to HIF-1alpha was not determined"
-      ],
-      "evidence": {"quote": "The signalling route that would connect VEGFR2 activation back to renewed HIF-1alpha accumulation was not determined in this study.", "figure": "Results 2.3"},
-      "notes": "这页专门放“未确定”。主动说出来比被问出来好，也说明我们图的虚线是有依据的。"
+      "no": 8,
+      "kind": "claim",
+      "claim": "Accumulated HIF-1alpha translocates from the cytosol to the nucleus.",
+      "evidence": {
+        "quote": "Accumulated HIF-1alpha translocates from the cytosol to the nucleus."
+      },
+      "notes": "用原段落交代本页结论的背景。接着看观察结果。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？\n同段补充（S1:p1#b10[69:234]）：In the nucleus HIF-1alpha binds the aryl hydrocarbon receptor nuclear translocator ARNT and the HIF-1alpha/ARNT complex activates transcription of VEGFA and of LDHA.",
+      "minutes": 1.2
     },
     {
-      "no": 9, "kind": "claim", "minutes": 1.2,
-      "claim": "What this model does not establish",
-      "bullets": [
-        "One oxygen level and one time point (1% O2, 24 h)",
-        "No VEGFR2 loss-of-function experiment",
-        "Transcript data only for VEGFA; LDHA not quantified"
-      ],
-      "evidence": {"quote": "LDHA activity increased in parallel but was not quantified.", "figure": "Results 2.2"},
-      "notes": "限制单独一页，逐条对应前面的结果。评委常问“你怎么知道是转录不是稳定”，答案在这里。"
+      "no": 9,
+      "kind": "claim",
+      "claim": "VEGFA mRNA increased 2.4-fold relative to normoxic controls (mean of n = 3 independent donors, P = 0.003, two-tailed t-test).",
+      "evidence": {
+        "quote": "VEGFA mRNA increased 2.4-fold relative to normoxic controls (mean of n = 3 independent donors, P = 0.003, two-tailed t-test)."
+      },
+      "notes": "请听众核对原文的观测、数值及比较对象。接着看观察结果。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     },
     {
-      "no": 10, "kind": "claim", "minutes": 0.8,
-      "claim": "Take-home: the hypoxic response carries its own off-switch",
-      "bullets": [
-        "HIF-1alpha drives VHL, VHL removes HIF-1alpha",
-        "The loop explains how the response terminates on reoxygenation",
-        "Next: test the VEGFR2 return path directly"
-      ],
-      "evidence": {"quote": "This loop is the mechanism by which the hypoxic response is terminated when oxygen is restored.", "figure": "Results 2.4"},
-      "notes": "收尾只讲一句机制、一句下一步。不要再复述十页内容，留时间给提问。"
+      "no": 10,
+      "kind": "claim",
+      "claim": "Figure 3. A VHL-dependent negative feedback loop in hypoxic endothelial cells.",
+      "evidence": {
+        "quote": "Figure 3. A VHL-dependent negative feedback loop in hypoxic endothelial cells.",
+        "figure": "Figure 3"
+      },
+      "notes": "请听众核对原文的观测、数值及比较对象。 准备回答：如果重复这项观测，哪些方法或条件需要与原文一致？",
+      "minutes": 1.2
     }
   ]
 }

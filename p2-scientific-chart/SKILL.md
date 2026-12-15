@@ -9,6 +9,10 @@ description: 从科研 CSV、TSV、XLSX 或 JSON 观测与汇总表制作分组�
 
 **入口文件** [`p2-scientific-chart/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p2-scientific-chart/SKILL.md)
 
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+若表名相同，先核对子目录和工作表，再核对列名、单位与行号。遇到组别与系列组合重复，先确认是独立观测还是已经汇总的两张表。没有依据时不要合并或删除记录。
+
 ## 先选入口
 
 读取 `/input/case.json`、`task.md` 和实际源文件。逐项核对图型、材料版本、选表、行列、组序、独立观测单位、误差、比较对象、成品规格和 `output_contract`。保留输入原样。先交付有依据的结果，再处理不确定项。
@@ -104,7 +108,9 @@ North,A,South,A,Two-sided permutation,0.031746,Bonferroni
 python3 /skills/weekly-skill/src/reproduce.py --input /input --work /app/work --out /app/output --source-svg original.svg --revision-plan /app/work/plan.json
 ```
 
-计划的每个改动必须有明确来源，含从 1 开始的行号和该行原文。优先用唯一 `id`，也可用 `data-el`、唯一 `text` 或属性集合 `match`。旧值和新值保留字符串精度，文字字段是 `#text`。以下为**数值校订示例**，假设校准表表头为 `station,First,Last,unit`，一行中 First 经勘误为 12.040。
+文字校订可引用可搜索的 PDF。例如证据项 `{"file":"inspection.pdf","page":2,"quote":"Probe T2 read 24.8 °C."}` 表示第二页的唯一引文。页码从 1 开始，原句须落在一个文本块内，空白按单空格处理。用 `edit_log.json` 里的文件哈希、页码、块序号和字符范围核对原件。扫描页或重复引文需补证。父文字只有一条独立的 `tspan` 链时可按父 ID 修改，多个片段需精确指向目标。
+
+计划的每个改动必须有明确来源，文本材料给出从 1 开始的行号和该行原文。优先用唯一 `id`，也可用 `data-el`、唯一 `text` 或属性集合 `match`。旧值和新值保留字符串精度，文字字段是 `#text`。以下为**数值校订示例**，假设校准表表头为 `station,First,Last,unit`，一行中 First 经勘误为 12.040。
 
 ```json
 {
@@ -142,3 +148,7 @@ python3 /skills/weekly-skill/src/plot_case.py --input /input --verify /app/outpu
 ## 原图数值勘误的复核
 
 勘误的引文应包括对象名、读数和单位。检查原图与修改记录中的元素路径、旧值和新值。对于数字开头的文本，原图已有 data-subject、data-series 或明确同行同列名称时，核对能识别的对象名与读数是否相符，成功绑定会在修改项留下 reading_owner。引文来自其他行列或读数被明确否定时应回到原始记录。没有绑定记录时请单独确认对象，尤其是合并单元格、多层变换、重复数值与有歧义的对照句。不要据此改动未指定元素。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查数据标记、数值字段和源行。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

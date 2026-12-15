@@ -261,6 +261,9 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         cursor_y += plan["height"] + 4
 
     conditions = []
+    conflicts = {}
+    numeric_roles = {}
+    duration_conflict = False
     if lay_cfg.get("grammar") == "three_act":
         from .sequence import abstract_note_supported, visible_abstract_quantities, comparison_issues
         reasons = {"conflicting_readings":"Conflicting readings", "comparison_tied": "Equal readings at the extreme",
@@ -274,6 +277,13 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                        else e for e in cim["entities"]]}
         verified = [n for n in cim.get("abstract_notes", []) if abstract_note_supported(n, cim, materials)]
         cim = {**cim, "abstract_notes": verified, "numerics": visible_abstract_quantities(cim, materials)}
+        numeric_roles = {n["id"]: n.get("role") for n in cim.get("numerics", []) if n.get("id")}
+        durations = [n for n in cim.get("numerics", []) if n.get("role") == "duration"]
+        from decimal import Decimal
+        dur_vals = {(Decimal(str(n["value"]).replace("−","-")), n.get("unit")) if n.get("value") is not None else n.get("display_text")
+                    for n in durations}
+        duration_conflict = bool(conflicts) and (
+            len(dur_vals) > 1 or (reasons["comparison_context_mismatch"] in conflicts.values() and len(durations) == 1))
         conditions = [n for n in verified if n["kind"] == "condition"]
     if conditions:
         size = max(6.0, float(typ["note"]))
@@ -314,6 +324,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             if e.get("kind") not in legend_kinds:
                 legend_kinds.append(e.get("kind"))
     order = lay_cfg.get("kind_order", [])
+    if not order and profile.get("id")=="p5":
+        order=["question","method","result"]
     legend_kinds.sort(key=lambda k: (order.index(k) if k in order else 99, str(k)))
     legend_h = 16.0 if (lay_cfg.get("legend", True) and legend_kinds and not conditions) else 0.0
     if lay_cfg.get("grammar") == "three_act" and any(n["kind"]=="row_condition" for n in cim.get("abstract_notes", [])):
@@ -435,9 +447,13 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                         anchor="middle", layer="node_label"))
         for nd in rep["nodes"]:
             color = colors.get(nd["kind"], "#888888")
+            conflict_node = grammar == "three_act" and nd.get("cim") in conflicts
+            node_fill = "#FEF3C7" if conflict_node else tint(color, 0.16)
+            node_stroke = "#8C3B0C" if conflict_node else color
+            node_ink = "#8C3B0C" if conflict_node else INK
             items.append(_rect_item(nd["id"], nd["box"][0], nd["box"][1],
-                                    nd["w"], nd["h"], fill=tint(color, 0.16),
-                                    stroke=color, sw=float(profile["stroke"]["box"]),
+                                    nd["w"], nd["h"], fill=node_fill,
+                                    stroke=node_stroke, sw=float(profile["stroke"]["box"]),
                                     r=2.5, cim=nd["cim"], layer="node"))
             provenance[nd["id"]] = nd["cim"]
             lines = nd["lines"]
@@ -446,7 +462,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             top = nd["box"][1] + (nd["h"] - block_h) / 2
             if "heading" in nd:
                 items.append(_text_item(nd["id"] + "_heading", nd["x"] + nd["w"] / 2,
-                                        nd["y"] + 12, nd["heading"], min(9,typ["note"]), fill=color,
+                                        nd["y"] + 12, nd["heading"], min(9,typ["note"]), fill=node_stroke,
                                         weight="bold", anchor="middle", cim=nd["cim"],
                                         layer="node_label"))
                 top += 7
@@ -457,18 +473,25 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                 base = top + engine.ascent(nd["size"]) * 0.98 + i * lh
                 items.append(_text_item("%s_t%d" % (nd["id"], i),
                                         nd["box"][0] + nd["w"] / 2 + nd.get("label_offset", 0), base, line, nd["size"],
-                                        fill=INK, anchor="middle", weight="bold" if strong else "regular", family="cjk",
+                                        fill=node_ink, anchor="middle", weight="bold" if strong else "regular", family="cjk",
                                         cim=nd["cim"], layer="node_label"))
             measurement_y = top + block_h
             for i, measure in enumerate(nd.get("measurements", [])):
                 measurement_y += measure["height"]
                 detail_color = ("#42596A" if device and
                                 measure["s"].startswith(("Phase ","ID ","R")) else INK)
+                detail_weight = "bold" if device and measure["s"].startswith("ID ") else "regular"
+                if grammar == "three_act":
+                    role = numeric_roles.get(measure.get("id"))
+                    if role == "reading":
+                        detail_weight = "bold"
+                    elif role == "duration":
+                        detail_color = "#8C3B0C" if (measure.get("id") in conflicts or duration_conflict) else MUTED
                 items.append(_text_item(f"{nd['id']}_q{i}", nd["x"] + nd["w"] / 2 + measure.get("x_offset",0),
                                         base if measure.get("beside_label") else measurement_y - 1,
                                         measure["s"], measure["size"],
                                         fill=detail_color, anchor="middle", cim=measure["id"], layer="node_label",
-                                        weight="bold" if device and measure["s"].startswith("ID ") else "regular"))
+                                        weight=detail_weight))
         panel_reports.append({"id": p["id"], "label": p.get("label"),
                               "qa": lay.geometry_qa(rep, (w, h), margin),
                               "nodes": rep["nodes"], "edges": rep["edges"],

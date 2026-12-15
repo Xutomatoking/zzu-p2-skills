@@ -271,14 +271,56 @@ UNCERTAIN = re.compile(r"\b(?:whether|may|might|could|possibly|unclear|unknown|u
 
 def _anchor(source, block, start, end):
     return {"source_id": source["source_id"], "locator": block["locator"],
-            "page": block.get("page"), "char_start": start, "char_end": end,
+            "page": block.get("page"), "char_start": start+block.get("_block_start",0), "char_end": end+block.get("_block_start",0),
             "quote": block["text"][start:end], "match": "exact", "checked": True}
+
+
+_AFFIRMED=re.compile(r"(?i)(?:only\s+)?(?:confirmed|verified|validated|established)\s+(?:links|relationships|edges|relations)(?:\s+only)?|(?:已确认|已证实|已验证|已核实)关系(?:清单|列表)?")
+_QUALIFIER=re.compile(
+    r"(?i)\b(?:pending|unresolved|tentative|unconfirmed|unverified|unsubstantiated|disproved|unproven|"
+    r"refuted|uncertain|hypothetical|possible|rejected|excluded|unsupported|no|not|only|unless|if|under|"
+    r"conditional|proposed|negative|disputed|speculative|undetermined|unknown|unvalidated|unestablished)\b|"
+    r"未(?:经|获|被)?(?:证实|确认|验证|核实|确定)|待(?:确认|验证|核|定|证实|查)|不确定|假设|否定|排除|仅在|条件|可能|否决|已驳回|存疑")
+_LIST_TITLE=re.compile(r"(?i)(?:(?:only )?(?:[a-z-]+ ){0,3}(?:links|relationships|edges|relations)(?: only)?|[\u4e00-\u9fff]{0,9}关系(?:清单|列表)?)")
+
+
+def _title_text(line):
+    # The punctuation may be inside or outside emphasis markers.
+    label=line.strip().strip("#*_:： \t")
+    return re.sub(r"(?i)^(?:No\.\s*\d+|\d+[.)、])\s+","",label)
+
+
+def _list_entry(text):
+    return _GRAPH_LINE.fullmatch(text) or re.fullmatch(r"[A-Z][A-Za-z0-9_-]{0,29}\s*[\u4e00-\u9fff]{1,6}\s*[A-Z][A-Za-z0-9_-]{0,29}[。.]?",text)
+
+
+def _section_blocks(source):
+    """Split adjacent list sections while retaining the original locator and offsets."""
+    for original in source.get("blocks", []):
+        text=original["text"]
+        if "\n" not in text:
+            yield original
+            continue
+        starts=[0]
+        for line in re.finditer(r"[^\r\n]+",text):
+            value=line[0].strip()
+            if not line.start() or not value or len(value)>160:
+                continue
+            if (_LIST_TITLE.fullmatch(_title_text(value)) or value.endswith((":", "：")) or re.fullmatch(r"#{1,6}\s+.+|\*\*.+\*\*",value)) and not re.match(r"^(?:[-+•*]|\d+[.)、])\s+",value):
+                starts.append(line.start())
+        if len(starts)==1:
+            yield original
+            continue
+        for lo,hi in zip(starts,starts[1:]+[len(text)]):
+            yield dict(original,text=text[lo:hi],_block_start=lo)
 
 
 def _sentence_records(materials):
     for src in materials.get("sources", []):
         bibliography = False
-        for blk in src.get("blocks", []):
+        scope=None
+        depth=0
+        for blk in _section_blocks(src):
             raw = blk["text"]
             if bibliography:
                 # Appendices following the references are still source material.
@@ -287,6 +329,69 @@ def _sentence_records(materials):
                 bibliography = False
             end = re.search(r"(?im)^[ \t#]*(?:\d+[. \t]+)?(?:references|bibliography)[ \t.:]*$", raw)
             body = raw[:end.start()] if end else raw
+            # Split only complete graph lists, never arbitrary line wraps in prose.
+            lines=list(re.finditer(r"[^\r\n]+",body))
+            # Only a validated index can prefix a list. Preserve negative headings.
+            # A list may inherit a qualification from the previous paragraph.
+            line0=lines[0][0].strip() if lines else ""
+            heading=_title_text(line0)
+            decorated=bool(re.fullmatch(r"(?:#{1,6}\s+.+|\*\*.+\*\*|__.+__)",line0))
+            structural_level=blk.get("heading_level",0) if not blk.get("_block_start") else 0
+            is_heading=(structural_level or line0.endswith((":", "：")) or decorated or _LIST_TITLE.fullmatch(heading)) and len(heading)<=160
+            # A node index inside an unresolved section cannot cancel its scope.
+            if scope and lines and _listed_nodes([(lines[0][0],{})]):
+                if len(lines)==1:
+                    yield lines[0][0],_anchor(src,blk,lines[0].start(),lines[0].end())
+                    continue
+                index=lines.pop(0)
+                yield index[0],_anchor(src,blk,index.start(),index.end())
+                is_heading=False
+            if is_heading:
+                level=re.match(r"^\s*(#{1,6})\s",lines[0][0])
+                rank=len(level[1]) if level else structural_level
+                # Preserve a qualified parent through subgroup labels and unranked notes.
+                peer=rank and depth and rank<=depth
+                confirmed=_AFFIRMED.fullmatch(heading)
+                if peer or (confirmed and not (rank and depth and rank>depth)):
+                    scope=None
+                if not scope and not confirmed and _QUALIFIER.search(heading):
+                    depth=rank
+                    scope=_anchor(src,blk,lines[0].start(),lines[0].end())
+                if len(lines)==1 and scope:
+                    continue
+            remaining=lines[1:] if is_heading else lines
+            if scope and remaining:
+                warnings=materials.setdefault("scoped_lists",[])
+                item=dict(reason="qualified_list",heading=scope,source=_anchor(src,blk,remaining[0].start(),remaining[-1].end()),
+                          detail="列表标题含限定语，整组暂不作为确定关系。请核对标题和各条原文。")
+                if item not in warnings:
+                    warnings.append(item)
+                continue
+            scope=None
+            if is_heading and len(lines)>1 and _LIST_TITLE.fullmatch(heading):
+                lines.pop(0)
+            header=None
+            if len(lines)>1 and _listed_nodes([(lines[0][0],{})]):
+                header=lines.pop(0)
+            items=[re.fullmatch(r"[ \t]*(?:([-*•+]|[0-9]{1,3}[.)、])[ \t]+)?(.+?)\s*",line[0]) for line in lines]
+            if items and all(items):
+                marked=all(m[1] for m in items)
+                plain=len(items)>1 and all(not m[1] and _list_entry(m[2]) for m in items)
+                if plain or (marked and any(_list_entry(m[2]) for m in items)):
+                    if header is not None:
+                        yield header[0],_anchor(src,blk,header.start(),header.end())
+                    for line,m in zip(lines,items):
+                        s=m[2]
+                        offset=line.start()+m.start(2)
+                        # Keep the source slice identical, even for repeated labels.
+                        for piece in re.finditer(r".+?(?:[.!?](?=\s+)|$)",s):
+                            text=piece[0].strip()
+                            if text:
+                                j=offset+piece.start()+piece[0].index(text)
+                                yield text,_anchor(src,blk,j,j+len(text))
+                    if end:
+                        bibliography=True
+                    continue
             start = 0
             for part in re.finditer(r"(?<=[.!?])\s+|(?<=[。！？；])\s*|$", body):
                 sentence = body[start:part.start()].strip()
@@ -355,6 +460,8 @@ def _objects(right, kind, verb="", declared=()):
         right = re.sub(r"^\s+with\b", "", right, flags=re.I)
     if kind in ("activates", "inhibits"):
         right = re.sub(r"^\s+(?:the\s+)?(?:expression|transcription)\s+of\b", "", right, flags=re.I)
+    if kind=="binds" and re.fullmatch(r"\s+to\s+[A-Z][A-Za-z0-9_-]{1,29}[.]?\s*",right):
+        right=right.replace("to","",1)
     if kind in ("binds", "modifies"):
         right = re.sub(r"^\s+(?i:hydroxylated|phosphorylated)\s+(?=[A-Z])", " ", right)
     if declared:
@@ -582,6 +689,9 @@ def _coordinated_symbols(sentence, declared):
     shared_neg=re.fullmatch(active+join+rf"(?:does|did)\s+not\s+(?:activate|inhibit)\s+({WORD})[.]?",sentence,re.I)
     if shared_neg and labels(shared_neg[1],shared_neg[3],shared_neg[4]) and shared_neg[1]!=shared_neg[3]:
         return [((shared_neg[1],shared_neg[3]),shared_neg[2].lower(),shared_neg[2],0,shared_neg.end(3),None)]
+    pair=re.fullmatch(rf"({WORD})\s*(修饰|结合)\s*({WORD})[。.]?",sentence)
+    if pair and labels(pair[1],pair[3]) and pair[1]!=pair[3]:
+        return [((pair[1],pair[3]),{"修饰":"modifies","结合":"binds"}[pair[2]],pair[2],0,len(sentence),None)]
     cn_single=rf"({WORD})\s*(激活|抑制)\s*({WORD})"
     shared_neg=re.fullmatch(cn_single+rf"[，,]?\s*(?:但|但是|且|而|并)\s*(?:未能|没有|并未|不|未)\s*(?:激活|抑制)\s*({WORD})[。.]?",sentence)
     if shared_neg and labels(shared_neg[1],shared_neg[3],shared_neg[4]) and shared_neg[1]!=shared_neg[3]:
@@ -607,6 +717,11 @@ def _arguments(sentence, declared=(), *, chain=False, schematic=False):
     if schematic and (facts := _structural_facts(sentence)):
         yield from facts
         return
+    if chain and declared and (g:=_GRAPH_LINE.fullmatch(sentence)) and g[1]!=g[3]:
+        ends=(g[1],g[3])
+        if any(k in declared and not _named(k) for k in ends) and all(k in declared or _named(k) for k in ends):
+            yield (ends,g[2].split()[0],g[2],0,len(sentence),None)
+            return
     if chain and (pairs:=_coordinated_symbols(sentence,declared)):
         yield from pairs
         return
@@ -978,6 +1093,71 @@ def _hypothesis_verb(sentence, lhs, rhs):
     return None
 
 
+def _listed_nodes(records):
+    """A complete, explicitly titled index supplies nodes only, never links."""
+    result={}
+    for text,anchor in records:
+        # Unwrap only the heading and complete inline code tokens.
+        text=re.sub(r"^\s*\*\*([^*\n]+?)\*\*\s*",r"\1 ",text)
+        text=re.sub(r"`([A-Za-z][A-Za-z0-9-]{0,39})`",r"\1",text)
+        m=re.fullmatch(r"\s*(?:(?i:node (?:index|list)|list of nodes|entity (?:index|list))|"
+                       r"节点(?:索引|列表|清单)|实体(?:索引|列表|清单))\s*[:：]\s*(.+?)\s*[。.；;]?\s*",text)
+        if not m:
+            continue
+        # Oxford commas and an unspaced Chinese final conjunction.
+        body=re.sub(r"[,，、]\s*(?:(?i:and)\s+|[与和及]\s*)",",",m[1])
+        parts=re.split(r"\s*[,，、]\s*|\s+(?i:and)\s+|\s*[与和及]\s*",body)
+        # Reject prose, exclusions, incomplete lists and conditional fragments.
+        if not parts or not all(NAME.fullmatch(k) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,39}",k)
+                and (any(c.isupper() for c in k) or any(c.isdigit() for c in k))
+                and k.upper() not in ("AND","OR","NOT","EXCEPT","ONLY","NONE","UNKNOWN","EXCLUDE","WITHOUT","IF","UNLESS","EXCLUDING") for k in parts):
+            continue
+        for k in parts:
+            result.setdefault(k,anchor)
+    return result
+
+
+_GRAPH_LINE = re.compile(
+    r"([A-Z][A-Z0-9_-]{1,29})\s+(binds(?: to)?|modifies|activates|inhibits|interacts with)\s+([A-Z][A-Z0-9_-]{1,29})[.]?")
+def _graph_codes(records):
+    """Only a single block consisting entirely of independent, literal graph lines.
+    A word-like code must be used on both sides of different neighbors.
+    A question, qualifier, negation or a second source disables this path.
+    """
+    if len(records)<2 or len({q.get("locator") for _,q in records})!=1:
+        return set()
+    incoming,outgoing={},{}
+    for sentence,_ in records:
+        m=_GRAPH_LINE.fullmatch(sentence)
+        if not m or m[1]==m[3]:
+            return set()
+        a,b=m[1],m[3]
+        if _named(a):
+            incoming.setdefault(b,set()).add(a)
+        if _named(b):
+            outgoing.setdefault(a,set()).add(b)
+    return {k for k in incoming.keys() & outgoing.keys()
+            if len(k)==2 and k.isalpha() and not _named(k)
+            and NAME.fullmatch(k) and len(incoming[k]|outgoing[k])>=2}
+
+
+def _graph_statements(records):
+    """Keep explicit endpoints of standalone graph lines, even in short lists.
+    Full line, two valid symbols and a direct cue. Never mine a longer sentence.
+    This does not add facts; normal clause and evidence checks still apply.
+    """
+    found=set()
+    codes=_graph_codes(records)
+    for text,_ in records:
+        pair=re.fullmatch(r"\s*([A-Z][A-Za-z0-9_-]{1,29})\s+(?:binds(?: to)?|modifies|activates|inhibits|interacts with)\s+([A-Z][A-Za-z0-9_-]{1,29})[.]?\s*", text)
+        if not pair:
+            pair=re.fullmatch(r"\s*([A-Z][A-Za-z0-9_-]{1,29})\s*(?:激活|抑制|修饰|结合)\s*([A-Z][A-Za-z0-9_-]{1,29})[。.]?\s*",text)
+        if pair and pair[1]!=pair[2] and all((_named(k) or k in codes) and NAME.fullmatch(k) and not re.fullmatch(r"E\d+",k)
+                and (sum(c.isupper() for c in k)>=2 or any(c.isdigit() for c in k)) for k in pair.groups()):
+            found.add(pair.groups())
+    return found
+
+
 def admit_relations(cim, materials, *, work_order=""):
     """Apply the same source-clause parser to resolved proposals before layout."""
     records = list(_sentence_records(materials))
@@ -986,6 +1166,9 @@ def admit_relations(cim, materials, *, work_order=""):
     nodes = {node["id"]: node for node in cim.get("entities", [])}
     declared = _declared_symbols(records)
     explicit = _structure_labels(records) if cim.get("meta",{}).get("profile")=="p1" else set()
+    if cim.get("meta",{}).get("profile")=="p3":
+        explicit.update(k for pair in _graph_statements(records) for k in pair)
+        explicit.update(_listed_nodes(records))
     declared.update(explicit)
     counts = _phrase_counts({node.get("label") for node in nodes.values()}, records, declared)
     # Authored diagrams can name ordinary material participants (e.g. Hypoxia).
@@ -1281,6 +1464,9 @@ def _inferred_pairs(records, counts, materials):
     pairs = {}
     previous = None
     for sentence, anchor in records:
+        if _listed_nodes([(sentence,anchor)]):
+            previous=None
+            continue
         mentions = [m for m in NAME.finditer(sentence) if counts[m[0]] >= 2]
         for clause in re.finditer(r"[^;]+", sentence):
             names = [m for m in mentions if clause.start() <= m.start() < clause.end()]
@@ -1391,6 +1577,10 @@ def extract_rules(materials: dict, profile: dict) -> dict:
 
     records = list(_sentence_records(materials))
     declared = _declared_symbols(records)
+    if profile.get("id")=="p3":
+        declared.update(_graph_codes(records))
+    roster=_listed_nodes(records) if profile.get("id")=="p3" else {}
+    declared.update(roster)
     if profile.get("id")=="p1":
         declared.update(_structure_labels(records))
     counts = Counter()
@@ -1417,6 +1607,8 @@ def extract_rules(materials: dict, profile: dict) -> dict:
                 if location:
                     zone_votes.setdefault(label, Counter())[location] += 1
                     zone_sources.setdefault((label, location), anchor)
+        if roster and _listed_nodes([(sent,anchor)]):
+            continue
         if UNDETERMINED.search(sent):
             undetermined.append((sent, anchor))
         if profile.get("id") == "p3" and re.search(r"激活|抑制", sent):
@@ -1472,13 +1664,14 @@ def extract_rules(materials: dict, profile: dict) -> dict:
         for a,b,kind,verb,anchor,_ in candidates
         if profile.get("id")=="p1" and kind=="inhibits" and verb.lower().startswith("reduce")
         and all((term in declared or _named(term)) and counts[term] >= 2 for term in (a,b))}
+    direct=_graph_statements(records) if profile.get("id")=="p3" else set()
     for a, b, kind, verb, anchor, condition in candidates:
         if resolved_reductions and kind is None and (
                 a.casefold(), b, verb, anchor["locator"], anchor["char_start"]) in resolved_reductions:
             continue
         if kind == "targets" and facts.get((a, b, "degrades", condition)) == (anchor, verb):
             continue
-        if kind is None or not all((k in declared or _named(k)) and counts[k] >= (1 if kind in ("contains","precedes") else 2) for k in (a, b)):
+        if kind is None or not all((k in declared or _named(k)) and counts[k] >= (1 if kind in ("contains","precedes") or (a,b) in direct else 2) for k in (a, b)):
             _reject(cim, a, b, anchor, verb=verb)
             continue
         anchors.setdefault(a, anchor)
@@ -1507,6 +1700,15 @@ def extract_rules(materials: dict, profile: dict) -> dict:
     composites = {k for k in counts if profile.get("id")=="p1" and k.count("/")==1
                   and k not in chosen and set(k.split("/")) <= chosen.keys()
                   and any(kind=="binds" and {a,b}==set(k.split("/")) for a,b,kind,_ in facts)}
+    # Prefer a complete stated pair, then named nodes, then optional inference.
+    # No index may seed adjacency or connect unrelated clauses in adjacent blocks.
+    for name,source in roster.items():
+        if name not in chosen and len(chosen)>=limit:
+            cim.setdefault("uncertainty",[]).append(dict(reason="node_budget_exceeded",
+                item=name,evidence=source,limit=limit))
+            continue
+        chosen.setdefault(name,None)
+        anchors.setdefault(name,source)
     inferred = 0
     for _, a, b, cue, anchor in _inferred_pairs(records, counts, materials):
         if profile.get("id")=="p3":

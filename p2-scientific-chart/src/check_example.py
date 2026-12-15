@@ -115,5 +115,124 @@ def main():
     return 0 if protected and rows["SKILL"]["status"]=="success" else 1
 
 
+import json,sys,re
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+def inspect_delivery(root):
+    def read(name):
+        return json.loads((root/name).read_text(encoding="utf-8-sig"))
+    r=read("result.json")
+    a=r.get("artifacts") or {}
+    q=r.get("qa") or {}
+    issues=[]
+    counts={}
+    def check(ok,key):
+        if not ok: issues.append(key)
+    check(r.get("status")=="success","status")
+    exports=a.get("exports") or []
+    check(bool(exports),"no exports")
+    for e in exports:
+        f=root/e["path"]
+        check(f.is_file() and f.stat().st_size>0 and e.get("bytes",f.stat().st_size)==f.stat().st_size and e.get("all_checks_ok") is not False,e["path"])
+    counts["exports"]=len(exports)
+    if not a.get("editable") or not (root/a["editable"]).is_file():
+        return dict(issues=issues+["editable"],counts=counts)
+    path=root/a["editable"]
+    if path.suffix.lower()==".svg":
+        svg=ET.parse(path)
+        ids={x.get("data-el") for x in svg.iter() if x.get("data-el")}
+        for k in ("overlaps","offcanvas","text_overflow","unfitted_panels","edge_crossings"):
+            check(not q.get("geometry",{}).get(k),k)
+        check(q.get("legend_consistent") is not False,"legend")
+        if (root/"provenance.json").exists():
+            elements=read("provenance.json").get("elements",[])
+            main=[e for e in elements if re.fullmatch(r"(?:n_E|e_R)\d+",e.get("element",""))]
+            counts["mapped"]=len(main)
+            for e in main:
+                check(e["element"] in ids and e.get("locator") and e.get("quote"),e["element"])
+        if "edge_readback" in q:
+            edges=q["edge_readback"]
+            drawn={i for i in ids if re.fullmatch(r"e_R\d+",i)}
+            check(drawn=={e["edge"] for e in edges},"edge inventory")
+            for e in edges:
+                check(e.get("ok"),e["edge"])
+            counts["edges"]=len(edges)
+            labels={''.join(x.itertext()).strip() for x in svg.iter() if re.fullmatch(r"n_E\d+_t0",x.get("data-el",""))}
+            counts["labels"]=sorted(labels)
+        if "data_binding" in q:
+            marks=q["data_binding"]["marks"]
+            counts["marks"]=len(marks)
+            for m in marks:
+                check(m["mark"] in ids and m.get("values") and m.get("source",{}).get("locator"),m["mark"])
+        if "step_sequence" in q:
+            steps=q["step_sequence"]["steps"]
+            counts["steps"]=len(steps)
+            for s in steps:
+                check(s.get("source",{}).get("locator"),s["id"])
+        check(q.get("source_rows_match") is not False,"source rows")
+        if "three_act" in q:
+            for k in ("question","method","result"):
+                rows=q["three_act"].get(k,[])
+                counts[k]=len(rows)
+                check(rows and all(e.get("row_matches") is not False for e in rows),k)
+            check(not q.get("comparison_issues"),"comparison")
+    elif path.suffix.lower()==".pptx":
+        from pptx import Presentation
+        slides=list(Presentation(path).slides)
+        counts["pages"]=len(slides)
+        check(len(slides)==q.get("deck",{}).get("slides"),"page count")
+        if a.get("selection"):
+            sel=read(a["selection"])
+            for i,row in enumerate(sel["selected"],1):
+                loc=row.get("locator")
+                check(loc and loc not in sel.get("excluded_reference_blocks",[]),f"source {i}")
+            counts["claims"]=len(sel["selected"])
+        if a.get("edit_log"):
+            log=read(a["edit_log"])
+            check(not log.get("rejected"),"rejected edits")
+            check([s.slide_id for s in slides]==[s["slide_id"] for s in sorted(log["slides"],key=lambda x:x["after_position"])],"page order")
+            for s in log["slides"]:
+                check(s["targeted"] or s["before"]==s["after"],f'unrequested edit {s["slide_id"]}')
+        if a.get("outline"):
+            rows=read(a["outline"])["slides"]
+            duration=sum(s["minutes"] for s in rows)
+            counts["talk_minutes"]=round(duration,2)
+            check(abs(duration-q["deck"]["talk_minutes"])<=.01*len(rows),"timing")
+            for s in rows:
+                check(s.get("question") and s.get("evidence",{}).get("locator"),f'outline {s["no"]}')
+        if a.get("template_report"):
+            rows=read(a["template_report"]).get("slides",[])
+            counts["layouts"]=len(rows)
+            check(len(rows)==len(slides),"layout count")
+            for pos,s in enumerate(rows,1):
+                i=s.get("slide",pos)
+                check(1<=i<=len(slides) and slides[i-1].slide_layout.name==s["layout"] and s.get("required_placeholders_inherited") is not False and not s.get("fallbacks"),f"layout {i}")
+    return dict(issues=issues,counts=counts,uncertainty=len(r.get("uncertainty") or []))
+
+
 if __name__ == "__main__":
+    if len(sys.argv) in (3,4) and sys.argv[1]=='--verify-delivery':
+        result=inspect_delivery(Path(sys.argv[2]))
+        if len(sys.argv)==4:
+            spec=read(Path(sys.argv[3]))
+            actual=read(Path(sys.argv[2])/'result.json')
+            errors=result['issues']
+            if 'case_id' in spec and spec['case_id']!=actual.get('case_id'):
+                errors.append('case_id mismatch')
+            fields=spec.get('output_contract') or []
+            if isinstance(fields,dict):
+                fields=fields.get('fields',list(fields))
+            if not isinstance(fields,list) or not all(isinstance(k,str) for k in fields):
+                errors.append('review output_contract format')
+            else:
+                for k in fields:
+                    if k not in actual or actual[k] is None:
+                        errors.append('missing field '+k)
+                    elif isinstance(actual[k],dict) and actual[k].get('status')=='unresolved':
+                        errors.append('unresolved field '+k)
+            for k in (actual.get('_contract_report') or {}).get('unresolved',[]):
+                errors.append('review '+str(k))
+        print(json.dumps(result,ensure_ascii=False))
+        sys.exit(int(bool(result['issues'])))
     sys.exit(main())

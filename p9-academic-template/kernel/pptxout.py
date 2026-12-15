@@ -1008,6 +1008,9 @@ def _place_picture(slide, slot, image, row, free=None):
         ph = deepcopy(slot._element.xpath(".//p:ph")[0])
         pic._element.xpath("./p:nvPicPr/p:nvPr")[0].insert(0,ph)
         slide.shapes._spTree.replace(slot._element,pic._element)
+    for key,enabled in image.get("flips",{}).items():
+        if key in ("flipH","flipV") and enabled:
+            pic._element.xpath("./p:spPr/a:xfrm")[0].set(key,"1")
     if image.get("name"):
         pic.name = image["name"]
     if image.get("alt"):

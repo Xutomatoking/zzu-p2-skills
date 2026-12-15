@@ -9,6 +9,12 @@ description: 在学术汇报必须适配已有 PPTX 母版或单位模板时使�
 
 **入口文件** [`p9-academic-template/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p9-academic-template/SKILL.md)
 
+将 constraints.source_deck 与 constraints.template 分别对应到工单中的原稿与目标母版。迁移后核对版式名、页序、备注、链接目标和嵌入数据，另查 PDF 跳转。 同名文件请给出相对路径。指定文件缺失或工单与配置冲突时，先补齐或更正，禁止用其他文件替代。
+
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+迁移含图片的原稿时，核对原图字节、裁切、旋转与水平和垂直翻转。即使图片文件完全相同，仍须在实际导出的 PPTX 和 PDF 中对照方向、版式和原页备注。
+
 ## 最短执行路径
 
 先分清原稿 `constraints.source_deck` 与模板 `constraints.template`。套版时按页填写 `constraints.layouts`，优先选择有足量图片位或通用内容位的版式。直接迁移时请勿传入 `--cim`。逐页核对 `template_report.json` 的图片、科学符号上下标、链接及母版占位符。原生图表和表格按类型匹配专用占位符，通用栏位也可承载数据。用 `data_caption` 检查与数据共用栏位的短说明，用 `migration.pages[].saved_checks` 查原图表和表格是否实际写入。图形不得因换模板擅自改值或更新图例。
@@ -97,3 +103,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 多图按原页左边距、上边距和原形状 ID 排序，依次放入图片或通用内容占位符，居中等比保留原图、名称和可用替代文字。优先指定有充足图片位的版式。没有足够槽位时尝试在空余区域分配独立图片，记录回退并返回部分完成。检查 `migration.pages[].pictures`、`saved_checks`、`filled[].original_id`、`slide_evidence.json` 的 `same_bytes` 和 PDF 中的图例、边界。图像一致仅证明转录，不推断像素内的读数。复核多排或复杂图注与图片的对应关系。
 
 对可唯一定位的普通标题与正文段落，保留原字符中的上下标偏移和局部粗斜体，字体、字号和主题颜色继续随目标版式。查看 `migration.pages[].scientific_runs` 的原段、字符偏移、`baseline` 和 `checked`。重复段落、手动换行、复杂域和公式对象需要另行核对。PDF 文字抽取会把上标和平字拼在一起，请放大预览确认基线。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查逐页实际版式、占位符与回退。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

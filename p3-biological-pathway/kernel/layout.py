@@ -311,7 +311,7 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         gutter = min(26, max(0, (avail_w-total_w)/2))
     if profile.get("id")=="p3" and len(ranks)==2 and total_w<avail_w and len(entities)<=6:
         # Keep the columns centred without shrinking the allotted output or the bands.
-        gutter=max(gutter,min(0.175*avail_w,max(0,(avail_w-total_w-75)/2)))
+        gutter=max(gutter,min(0.285*avail_w,max(0,(avail_w-total_w-75)/2)))
     if len(ranks) > 1 and total_w < avail_w:
         gap_x += (avail_w - total_w - 2*gutter) / (len(ranks) - 1)
     col_x, cursor = {}, x0 + gutter

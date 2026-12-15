@@ -51,9 +51,30 @@ def load(input_dir: str, quiet: bool = True, verbatim_csv: bool = False, pdf_tab
          filenames=None) -> dict:
     """Parse every material file under input_dir into sources + tables."""
     sources, tables, warnings = [], [], []
-    for path in discover_files(input_dir):
-        if filenames is not None and os.path.basename(path) not in filenames:
-            continue
+    if filenames is None:
+        paths=discover_files(input_dir)
+    else:
+        # Preserve sorted source IDs while allowing two folders to contain the same basename.
+        from pathlib import Path
+        root=Path(input_dir).resolve()
+        paths=[]
+        for name in sorted(set(filenames)):
+            rel=Path(name.replace("\\","/"))
+            resolved=(root/rel).resolve()
+            if rel.is_absolute() or ".." in rel.parts or not resolved.is_relative_to(root) or not resolved.is_file():
+                warnings.append({"file":name,"issue":"declared_material_missing","detail":"Required input not found under the input root."})
+                continue
+            if rel.suffix.lower() not in TEXT_EXT|DOC_EXT:
+                if rel.suffix.lower() not in {".jpeg",".jpg",".png",".tif",".tiff",".webp",".gif",".svg",".pptx",".potx",".bmp",".emf",".wmf"}:
+                    warnings.append({"file":name,"issue":"unsupported_material","detail":"No available reader for this declared format."})
+                continue  # handled independently by the native image/deck readers
+            if len(rel.parts)==1 and rel.name.lower() in SKIP_NAMES:
+                warnings.append({"file":name,"issue":"declared_material_missing","detail":"Reserved workflow file is not a source."})
+                continue
+            filename=str(Path(input_dir)/rel)
+            if filename not in paths:
+                paths.append(filename)
+    for path in paths:
         try:
             src = _load_one(path, len(sources) + 1, warnings, verbatim_csv, pdf_tables)
         except (OSError, ValueError, csv.Error, FileDataError, BadZipFile, XMLSyntaxError) as exc:
@@ -62,6 +83,7 @@ def load(input_dir: str, quiet: bool = True, verbatim_csv: bool = False, pdf_tab
             log("material parse failed: %s (%s)" % (path, exc), quiet)
             continue
         if src:
+            src["path"]=os.path.relpath(path,input_dir).replace(os.sep,"/")
             sources.append(src)
             tables.extend(src.pop("_tables", []))
     if not sources:
@@ -245,6 +267,38 @@ def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True
                 b["kind"] = "heading"
             elif re.match(r"^(Fig(ure)?\.?\s*\d|Table\s*\d|图\s*\d|表\s*\d)", b["text"]):
                 b["kind"] = "caption"
+    # Bind a bookmark only to an exact, unique heading on the declared page.
+    # Text size alone cannot establish nesting across pages or columns.
+    index = {}
+    for block in blocks:
+        index.setdefault((block["page"], " ".join(block["text"].split())), []).append(block)
+    try:
+        toc = doc.get_toc()
+    except (RuntimeError, ValueError):
+        toc = []
+        warnings.append({"file":os.path.basename(path),"issue":"unreadable_outline"})
+    ranks = {}
+    for level, title, page_number in toc:
+        ranks.setdefault((page_number, " ".join(title.split())),set()).add(level)
+    for key, levels in ranks.items():
+        matches = index.get(key, [])
+        if len(levels)==1 and len(matches)==1 and 0<len(key[1])<=160:
+            matches[0].update(kind="heading", heading_level=next(iter(levels)), heading_source="pdf_outline")
+    if not toc:
+        # Only use relative sizes when repeated section headings frame smaller
+        # sentence text. Ignore isolated display titles, page numbers and captions.
+        bodies = [b["font_size"] for b in blocks if b.get("font_size")
+                  and re.search(r"[.。!?！？]$",b["text"]) and b["kind"]!="caption"]
+        if len(bodies)>=2:
+            size=_median(bodies)
+            titles=[b for b in blocks if b.get("font_size",0)>=1.24*size and
+                    b["kind"]!="caption" and 2<len(b["text"])<=80 and
+                    re.fullmatch(r"[^\d\W][\w /-]*[:：]?",b["text"])]
+            levels=sorted({b["font_size"] for b in titles},reverse=True)
+            if levels and sum(b["font_size"]==levels[0] for b in titles)>=2:
+                for b in titles:
+                    b.update(kind="heading",heading_level=levels.index(b["font_size"])+1,
+                             heading_source="relative_size")
     doc.close()
     return {"kind": "pdf", "pages": pages, "blocks": blocks,
             "meta": meta, "_tables": tables}
@@ -324,10 +378,32 @@ def _load_docx(path: str, source_id: str) -> dict:
         if not text:
             continue
         pi += 1
-        style = (para.style.name or "").lower()
-        kind = "heading" if "heading" in style or "标题" in style else "para"
+        style = (getattr(para.style,"name","") or "").lower()
+        # Word gives direct outline formatting precedence over inherited style levels.
+        from docx.oxml.ns import qn
+        nodes = [para._p]
+        seen = set()
+        current = para.style
+        while current is not None and current.style_id not in seen:
+            seen.add(current.style_id)
+            nodes.append(current.element)
+            current = current.base_style
+        rank = None
+        for node in nodes:
+            outline = node.find(qn("w:pPr")+"/"+qn("w:outlineLvl"))
+            if outline is not None:
+                raw = outline.get(qn("w:val"), "")
+                if raw in "0123456789" and len(raw)==1:
+                    rank = int(raw)+1
+                    break
+        if rank is None and (level:=re.fullmatch(r"(?:heading|标题)\s*([1-9])",style)):
+            rank=int(level[1])
+        # w:outlineLvl=9 is body text even on a styled paragraph.
+        kind = "heading" if rank and rank<=9 else "para"
         blocks.append({"locator": "%s:p1#b%02d" % (source_id, pi), "page": 1, "idx": pi,
                        "text": text, "bbox": None, "kind": kind})
+        if kind=="heading":
+            blocks[-1]["heading_level"]=rank
     for ti, table in enumerate(doc.tables):
         rows = [[_clean_text(c.text) for c in row.cells] for row in table.rows]
         if rows:
@@ -408,21 +484,63 @@ def _load_text(path: str, source_id: str) -> dict:
 
 def _load_xml(path: str, source_id: str) -> dict:
     from lxml import etree
+    is_html=os.path.splitext(path)[1].lower() in (".html",".htm")
     with open(path, "rb") as fh:
-        tree = etree.parse(fh)
-    blocks = []
-    for el in tree.iter():
-        tag = etree.QName(el).localname.lower() if isinstance(el.tag, str) else ""
-        if tag not in ("p", "title", "abstract", "caption", "td", "th", "sec", "heading"):
-            continue
-        text = _clean_text("".join(el.itertext()))
-        if not text or len(text) < 2:
-            continue
-        blocks.append({"locator": "%s:p1#b%02d" % (source_id, len(blocks) + 1), "page": 1,
-                       "idx": len(blocks) + 1, "text": text, "bbox": None,
-                       "kind": "heading" if tag in ("title", "heading", "sec") else "para"})
-    return {"kind": "xml", "pages": [{"page": 1, "block_count": len(blocks)}],
-            "blocks": blocks, "meta": {}}
+        raw=fh.read()
+    if is_html:
+        # HTML permits void tags and omitted end tags. Never merge head or script text with a list.
+        try:
+            raw.decode("utf-8-sig")
+            encoding="utf-8"
+        except UnicodeError:
+            encoding=None
+        tree=etree.fromstring(raw,etree.HTMLParser(encoding=encoding,no_network=True))
+    else:
+        tree=etree.fromstring(raw,etree.XMLParser(resolve_entities=False,no_network=True))
+    if tree is None:
+        raise ValueError("empty document")
+    blocks=[]
+    headings={"h"+str(i):i for i in range(1,7)}
+    containers={"html","body","article","section","div","ul","ol","list","sec","abstract",
+                "caption","td","th","li","list-item","p","title","heading","blockquote","main",*headings}
+    def append(text,level):
+        text=_clean_text(text)
+        if not text:
+            return
+        i=len(blocks)+1
+        row=dict(locator=f"{source_id}:p1#b{i:02d}",page=1,idx=i,text=text,bbox=None,
+                 kind="heading" if level else "para")
+        if level:
+            row["heading_level"]=level
+        blocks.append(row)
+    def tag(el):
+        return etree.QName(el).localname.lower() if isinstance(el.tag,str) else ""
+    def visit(el,depth):
+        key=tag(el)
+        if not key or key in {"head","script","style","template","noscript"}:
+            return
+        depth+=int(key=="sec")
+        level=headings.get(key,max(1,depth) if key in ("title","heading") else 0)
+        parts=[el.text or ""]
+        def collect(node):
+            for child in node:
+                t=tag(child)
+                if t in containers:
+                    if key in containers:
+                        append("".join(parts),level)
+                    parts.clear()
+                    visit(child,depth)
+                elif t=="br":
+                    parts.append("\n")
+                elif t and t not in {"head","script","style","template","noscript"}:
+                    parts.append(child.text or "")
+                    collect(child)
+                parts.append(child.tail or "")
+        collect(el)
+        if key in containers:
+            append("".join(parts),level)
+    visit(tree,0)
+    return {"kind":"xml","pages":[{"page":1,"block_count":len(blocks)}],"blocks":blocks,"meta":{}}
 
 
 def _load_json(path: str, source_id: str) -> dict:

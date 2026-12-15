@@ -96,7 +96,7 @@ def main() -> int:
     else:
         result = runner.guard(runner.run_figure, profile, args.input, args.out, args.work,
                               args.stage, args.cim, True)
-    if args.stage != 'prepare' and result.get('qa',{}).get('edge_readback'):
+    if args.stage != 'prepare' and 'edge_readback' in result.get('qa',{}):
         try:
             from edge_proof import build
             build(args.out,args.work,result)

@@ -281,6 +281,12 @@ class Review:
         record["chart_after"] = sha256(shape.chart.part.blob).hexdigest()
 
     def check(self, edit):
+        if edit["op"]=="write_notes":
+            if set(edit)!={"op","target","slide_id","mode","before","replacement"} or edit.get("target")!="notes":
+                return "ambiguous_notes_target"
+            if any(ord(c)<32 and c not in "\n\t" for c in edit["replacement"]):
+                return "invalid_notes_text"
+            return
         if edit["op"] == "chart_point":
             source = edit["source"]
             if not _standalone_category(edit["category"], source["context"], edit["series"]):

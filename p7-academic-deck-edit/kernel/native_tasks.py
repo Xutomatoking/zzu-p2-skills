@@ -16,12 +16,12 @@ def _number(value):
     return int(value) if value.isdecimal() else _DIGITS.index(value)
 
 
-def resolve(folder, constraints, mode, brief):
+def resolve(folder, constraints, mode, brief, excluded=()):
     key = "source_deck" if mode == "edit" else "template"
     allowed = {".pptx"} if mode == "edit" else {".pptx", ".potx"}
     if mode == "template":
         decks = [p.name for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in allowed
-                 and not p.name.startswith("~$")]
+                 and p.name not in excluded and not p.name.startswith("~$")]
         if len(decks) == 2:
             for field, pattern in (("source_deck", r"原稿|初稿|starting|original|source[_ -]?deck"),
                                    ("template", r"模板|template|\.potx$")):
@@ -41,7 +41,7 @@ def resolve(folder, constraints, mode, brief):
             raise InputIssue("constraint_conflict", "原稿与目标模板必须是不同文件。")
     if not constraints.get(key):
         files = sorted(p.name for p in Path(folder).iterdir() if p.is_file()
-                       and p.suffix.lower() in allowed and not p.name.startswith("~$")
+                       and p.suffix.lower() in allowed and p.name not in excluded and not p.name.startswith("~$")
                        and (mode != "template" or p.name != constraints.get("source_deck")))
         named = [f for f in files if f in brief]
         if len(named) == 1:
@@ -103,6 +103,57 @@ def _edit_number(value):
 def compile_edits(brief, pages):
     page = rf"(?<!{_EDIT_DIGIT})(?:第\s*)?(?P<page>{_EDIT_NUMBER})\s*页(?:中|上)?(?:的)?\s*"
     quoted = r'["“「‘]([^"”」’\n]+)["”」’]'
+    # Consume a complete notes instruction before inspecting quotes for commands.
+    note=re.fullmatch(r"\s*(?:请\s*)?(?:第\s*(\d+)\s*页\s*移(?:到|至)\s*第\s*(\d+)\s*页\s*[,，;；]\s*)?"
+                      r"(原|新)?第\s*(\d+)\s*页(?:的)?\s*(?:演讲者|讲者)?备注\s*"
+                      r"(写入|写为|写|改为|改成|改|追加|补充|添加)\s*[:：]?\s*"
+                      r"""([“‘「"'])([^\r\n“”‘’「」"']+)([”’」"'])"""
+                      r"\s*(?:[,，]\s*(?:别动|不改|不要修改)正文)?[。.]?\s*",brief)
+    if note:
+        ids=[p["slide_id"] for p in pages]
+        order=ids[:]
+        ops=[]
+        n=int(note[4])
+        if (note[6]+note[8] not in ("“”","‘’","「」",'""',"''") or not note[7].strip()
+                or not 1<=n<=len(ids) or (note[1] and not note[3]) or (not note[1] and note[3]=="新")):
+            return [],brief
+        if note[1]:
+            start,finish=int(note[1]),int(note[2])
+            if not 1<=start<=len(ids) or not 1<=finish<=len(ids):
+                return [],brief
+            order.insert(finish-1,order.pop(start-1))
+            ops.append(dict(op="reorder",order=order))
+        sid=(order if note[3]=="新" else ids)[n-1]
+        old=pages[ids.index(sid)]["notes"]
+        ops.append(dict(op="write_notes",slide_id=sid,target="notes",before=old,
+                        mode="append" if note[5] in ("添加","追加","补充") else "replace",replacement=note[7]))
+        return ops,""
+    # Never execute a fragment from a malformed or conditional notes command.
+    if re.search(r"备注\s*(?:写|追加|补充|添加|改[‘“「])",brief):
+        return [],brief
+    # Only normalize complete commands. Quoted instructions are data.
+    if re.search(r'(?i)(?:示例|举例|例句|引文|仅供参考|for example|example)\s*[:：]|严禁|切忌|禁止执行|毋须|不准|勿将|请勿|\bnever\s+(?:bold|swap|move|shorten)',brief):
+        return [],brief
+    if re.search(r'[“「‘"\x27][^”」’"\x27\n]*(?:第\s*\d+\s*页|slide\s+\d+)\s*(?:加粗|强调|替换|移至|bold|move)',brief,re.I):
+        return [],brief
+    contrast=re.fullmatch(r'\s*'+page+r'(?:别|不要|勿)加粗\s*'+quoted+r'\s*[,，]\s*只加粗\s*'+quoted+r'[。.]?\s*',brief)
+    if contrast:
+        n=_edit_number(contrast[1])
+        if not 1<=n<=len(pages) or contrast[3] in contrast[2] or contrast[2] in contrast[3]:
+            return [],brief
+        return [dict(op="emphasis",slide_id=pages[n-1]["slide_id"],text=contrast[3])],""
+    swap=re.fullmatch(r'\s*第\s*(\d+)\s*[、和与]\s*(?:第)?(\d+)\s*页互换\s*[,，；;]\s*加粗\s*(原|新|新的)第\s*(\d+)\s*页\s*'+quoted+r'[。.]?\s*',brief)
+    if swap:
+        i,j,k=map(int,(swap[1],swap[2],swap[4]))
+        if i==j or not all(1<=n<=len(pages) for n in (i,j,k)):
+            return [],brief
+        ids=[p["slide_id"] for p in pages]
+        order=ids[:]
+        order[i-1],order[j-1]=ids[j-1],ids[i-1]
+        target=(ids if swap[3]=="原" else order)[k-1]
+        return [dict(op="reorder",order=order),dict(op="emphasis",slide_id=target,text=swap[5])],""
+    if re.search(r'(?:新的?|调序后(?:的)?|移动后(?:的)?|交换后(?:的)?)第\s*\d+\s*页|\bnew slide\s+\d+',brief,re.I):
+        return [],brief
     patterns = [
         ("shorten", page + r"(?:将|把)?\s*" + quoted + r"\s*(?:缩短|缩写|精简|压缩|改|替换)(?:为|成)\s*" + quoted),
         ("emphasis", r"(?:加粗|强调)\s*" + page + quoted),
@@ -215,7 +266,7 @@ def compile_edits(brief, pages):
         if not clause:
             continue
         other = re.fullmatch(
-            r"(?:(?:请)?(?:不要|不得|勿|请勿|禁止)(?:改动|修改|更改|变更|编辑|调整|动)(?:其他|其余|其它)(?:任何)?(?:页面|页|内容|部分|幻灯片|文字|对象|元素)|"
+            r"(?:(?:请)?(?:不要|不得|勿|请勿|禁止)(?:改动|修改|更改|变更|编辑|调整|动|改)(?:其他|其余|其它)(?:任何)?(?:页面|页|内容|部分|幻灯片|文字|对象|元素)|"
             r"(?:please\s+)?(?:do not|don't|never)\s+(?:change|alter|edit|modify|touch)\s+(?:any |the |all )?(?:other|remaining)\s+(?:slides?|pages?|text|content|objects?|elements?)|"
             r"(?:please\s+)?(?:do not|don't)\s+(?:change|alter|edit|modify|touch)\s+anything else)",clause,re.I)
         if other and not any(item.get("op")=="reorder" for _,_,item in matches):

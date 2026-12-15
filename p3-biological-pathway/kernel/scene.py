@@ -235,7 +235,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     typ = profile["type"]
     zh = profile.get("id")=="p3" and profile.get("chinese_key")
     if zh:
-        kinds={"entity":"节点","protein":"蛋白质","gene":"基因","complex":"复合物","molecule":"分子","factor":"因子"}
+        kinds={"entity":"节点","protein":"蛋白质","gene":"基因","complex":"复合物","molecule":"分子","factor":"因子","kinase":"激酶","phosphatase":"磷酸酶","receptor":"受体","transcription factor":"转录因子"}
         profile={**profile,"layout":{**profile["layout"],"kind_labels":{**kinds,**profile["layout"].get("kind_labels",{})}}}
         if cim.get("meta",{}).get("producer")=="extract_rules":
             zone_names={"Nucleus":"细胞核","Cytosol":"细胞质基质","Cytoplasm":"细胞质","Membrane":"细胞膜",
@@ -489,7 +489,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         if tier_legend:
             y = h - margin - foot_h - 3
             size = float(typ["note"])
-            verified_key="原文有据" if zh else "Verified"
+            verified_key="原文有据" if zh else "In source"
             items.extend([_line_item("lg_solid", margin, y-2, margin+13, y-2, layer="legend"),
                           _text_item("lg_verified", margin+16, y, verified_key, size, layer="legend")])
             x = margin + 24 + engine.width(verified_key, size)
@@ -503,10 +503,13 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             if profile["id"]=="p3":
                 x=max(o["x"]+engine.width(o["s"],o["size"]) for o in items
                       if o.get("layer")=="legend" and o.get("t")=="text")+18
-                for typ_key,caption,head in (("activates","Activation","arrow"),("inhibits","Inhibition","bar")):
+                zh_labels={"activates":"激活","inhibits":"抑制","binds":"结合","modifies":"修饰","interacts":"相互作用"}
+                for typ_key,caption,head in (("activates","Activation","arrow"),("inhibits","Inhibition","bar"),
+                    ("binds","Binding","dot"),("modifies","Modification","open"),
+                    ("interacts","Interaction","none")):
                     if not any(r["type"]==typ_key and r.get("confidence")=="verified" for r in cim["relations"]):
                         continue
-                    if zh: caption={"activates":"激活","inhibits":"抑制"}[typ_key]
+                    if zh: caption=zh_labels.get(typ_key,caption)
                     span=engine.width(caption,size)+37
                     if x+span>w-margin:
                         continue
@@ -524,14 +527,14 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             keys = [("activates","Arrow = activation"), ("inhibits","T-bar = inhibition"),
                     ("degrades","T-bar = degradation"), ("binds","Dot = binding"),
                     ("modifies","Open arrow = modification"), ("translocates","Dashed arrow = transport"),
-                    ("secretes","Arrow = secretion"), ("unknown","Dashed ? = undetermined")]
+                    ("secretes","Arrow = secretion"), ("interacts","Line = interaction"), ("unknown","Dashed ? = undetermined")]
             drawn={kind for kind,_ in keys if any(o.get("id")=="lg_"+kind+"_key" for o in items)}
             if any(o.get("id")=="lg_inferred" for o in items):
                 drawn.add("unknown")
             if zh:
                 keys=[("activates","箭头表示激活"),("inhibits","横杠表示抑制"),("degrades","横杠表示降解"),
                       ("binds","圆点表示结合"),("modifies","空心箭头表示修饰"),("translocates","虚线箭头表示转运"),
-                      ("secretes","箭头表示分泌"),("unknown","虚线问号表示未定")]
+                      ("secretes","箭头表示分泌"),("interacts","直线表示相互作用"),("unknown","虚线问号表示未定")]
             types=types-drawn
             foot = "     ".join(text for kind,text in keys if kind in types)
             if engine.width(foot,typ["note"]) > w-2*margin:
@@ -717,10 +720,11 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
     length = (dx * dx + dy * dy) ** 0.5 or 1.0
     ux, uy = dx / length, dy / length
     bar_gap = profile["layout"].get("bar_gap", 2.5 if profile.get("id")=="p1" else 0) if head == "bar" else 0
-    if head == "dot" and profile.get("id") == "p1":
-        bar_gap = 2
+    if head == "dot" and profile.get("id") in ("p1","p3"):
+        # The shaft ends at the centre of a fully visible dot.
+        bar_gap = 2.9 if profile.get("id")=="p3" else 2
     if profile.get("id")=="p3" and bar_gap:
-        bar_gap = min(max(4.5,bar_gap),length*.48)
+        bar_gap = min(max(5.6 if head=="bar" else 4.5,bar_gap),length*.48)
     if bar_gap:
         tip = [tip[0] - ux * bar_gap, tip[1] - uy * bar_gap]
     size = 6.1 if profile.get("id")=="p3" and head=="arrow" and length>=12 else 4.6
@@ -741,8 +745,9 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
                               tip[0] + uy * half, tip[1] - ux * half, stroke=EDGE,
                               sw=sw + (0.65 if profile.get("id")=="p3" else 0.35), cim=ed["cim"], layer="edge_head"))
     elif head == "dot":
+        radius = 2.15 if profile.get("id")=="p3" else 1.5
         out.append({"t": "ellipse", "id": ed["id"] + "_dot", "cx": round(tip[0], 2),
-                    "cy": round(tip[1], 2), "rx": 1.5, "ry": 1.5, "fill": EDGE,
+                    "cy": round(tip[1], 2), "rx": radius, "ry": radius, "fill": EDGE,
                     "stroke": None, "sw": 0, "cim": ed["cim"], "layer": "edge_head"})
     elif head == "open":
         half = size * 0.5
@@ -785,6 +790,87 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
             x, baseline = ed["label_baseline"]
             y = baseline + offset
         out.append(_text_item(ed["id"] + "_lbl", x, y - offset,
-                              ed["label"], float(profile["type"]["note"]), fill="#B45309",
+                              ed["label"], max(10,float(profile["type"]["note"])) if ed["label"]=="?" else float(profile["type"]["note"]),
+                              weight="bold" if ed["label"]=="?" else "regular", fill="#953D07" if ed["label"]=="?" else "#B45309",
                               anchor="middle", cim=ed["cim"] if offset else None, layer="edge_label"))
     return out
+
+
+def pending_items(w, h, engine, zh, heading, quote, locator, total):
+    if w < 260 or h < 135:
+        return []
+    clean = lambda v: " ".join(str(v or "").split())
+
+    def fit(txt, mw, sz, wt="regular"):
+        if engine.width(txt, sz, wt) <= mw:
+            return txt
+        lo, hi = 0, len(txt)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if engine.width(txt[:mid].rstrip() + "...", sz, wt) <= mw:
+                lo = mid
+            else:
+                hi = mid - 1
+        return (txt[:lo].rstrip() + "...") if lo else "..."
+
+    def wrap(txt, mw, sz, limit):
+        lines, rest = [], txt
+        while rest and len(lines) < limit:
+            if len(lines) == limit - 1 or engine.width(rest, sz, "regular") <= mw:
+                lines.append(fit(rest, mw, sz))
+                break
+            lo, hi = 1, len(rest)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if engine.width(rest[:mid], sz, "regular") <= mw:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            cut = rest.rfind(" ", 1, lo + 1)
+            lo = cut if cut > lo // 2 else lo
+            lines.append(rest[:lo].rstrip())
+            rest = rest[lo:].lstrip()
+        return lines
+
+    compact = h < 175 or w < 340
+    pad = 10.0 if compact else 14.0
+    x0, y0, cw, ch = pad, pad, w - 2 * pad, h - 2 * pad
+    ix, iw = x0 + 12.0, cw - 22.0
+    ts, ss = (10.5, 7.8) if compact else (12.5, 8.8)
+    hs, qs = (8.5, 8.0) if compact else (9.8, 9.0)
+    lh, n = qs * 1.42, max(0, int(total or 0))
+    title = "暂无已确认连线" if zh else "No confirmed links yet"
+    warn = "以下为待核原文，非已确认事实" if zh else "Unverified source text below, not confirmed facts"
+    badge_t = fit(f"待核 {n} 组" if zh else f"{n} pending", iw * 0.42 - 12.0, ss, "bold")
+    head_s, quote_s, loc_s = clean(heading), clean(quote), clean(locator)
+    head = (f"首条：{head_s}" if head_s else "首条待核") if zh else (f"First: {head_s}" if head_s else "First pending")
+    body = quote_s or ("无原文摘录" if zh else "No excerpt text")
+    loc = f"位置：{loc_s or '未标注'}" if zh else f"Locator: {loc_s or 'none'}"
+    more_t = fit("完整信息见 result.json" if zh else "Full details in result.json", iw * 0.48, ss)
+    ty = y0 + (15.0 if compact else 20.0)
+    wy = ty + (13.0 if compact else 16.0)
+    fy = y0 + ch - (8.0 if compact else 11.0)
+    fdiv = fy - ss - (5.0 if compact else 7.0)
+    bx_y = wy + (6.0 if compact else 9.0)
+    bx_h = fdiv - bx_y - (5.0 if compact else 8.0)
+    bw = engine.width(badge_t, ss, "bold") + 12.0
+    bx, by, bh = ix + iw - bw, ty - ss - 1.5, ss + 6.0
+    rw = engine.width(more_t, ss, "regular")
+    hy, qy = bx_y + (13.0 if compact else 16.0), bx_y + (26.0 if compact else 32.0)
+    q_lines = wrap(body, iw - 15.0, qs, max(1, int((bx_y + bx_h - qy - 4.0) // lh) + 1))
+    return [
+        _rect_item("pv_frame", x0 - 0.75, y0 - 0.75, cw + 1.5, ch + 1.5, fill="#D5DCE3", layer="shape"),
+        _rect_item("pv_bg", x0, y0, cw, ch, fill="#F8FAFC", layer="shape"),
+        _rect_item("pv_accent", x0, y0, 3.5, ch, fill="#B45309", layer="shape"),
+        _rect_item("pv_badge_bg", bx, by, bw, bh, fill="#FEF3C7", layer="shape"),
+        _rect_item("pv_box", ix, bx_y, iw, bx_h, fill="#FFFBF5", layer="shape"),
+        _rect_item("pv_box_bar", ix, bx_y, 2.5, bx_h, fill="#D97706", layer="shape"),
+        _rect_item("pv_div", ix, fdiv, iw, 0.75, fill="#E2E8F0", layer="shape"),
+        _text_item("pv_title", ix, ty, fit(title, iw - bw - 8.0, ts, "bold"), ts, fill="#1E293B", weight="bold", layer="title"),
+        _text_item("pv_badge", bx + 6.0, ty - 0.5, badge_t, ss, fill="#92400E", weight="bold", layer="text"),
+        _text_item("pv_warn", ix, wy, fit(warn, iw, ss, "bold"), ss, fill="#9A3412", weight="bold", layer="text"),
+        _text_item("pv_head", ix + 9.0, hy, fit(head, iw - 15.0, hs, "bold"), hs, fill="#1F2937", weight="bold", layer="text"),
+        *[_text_item(f"pv_q{i}", ix + 9.0, qy + i * lh, ln, qs, fill="#334155", weight="regular", layer="text") for i, ln in enumerate(q_lines)],
+        _text_item("pv_loc", ix, fy, fit(loc, iw - rw - 10.0, ss), ss, fill="#475569", weight="regular", layer="text"),
+        _text_item("pv_more", ix + iw - rw, fy, more_t, ss, fill="#475569", weight="regular", layer="text"),
+    ]

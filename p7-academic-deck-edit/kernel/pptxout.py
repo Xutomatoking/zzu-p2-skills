@@ -649,6 +649,29 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
             elements = {el.id: el for el in ids}
             for sid in order:
                 ids.append(elements[sid])
+        elif op=="write_notes" and review is not None:
+            sid=edit["slide_id"]
+            if sid not in by_id:
+                raise InputIssue("constraint_conflict","指定的原始页不存在。")
+            page=by_id[sid]
+            frame=page.notes_slide.notes_text_frame if page.has_notes_slide else None
+            old=frame.text if frame is not None else ""
+            if old!=edit["before"]:
+                raise InputIssue("constraint_conflict","备注已变更，未按过期版本编辑。")
+            if frame is None:
+                frame=page.notes_slide.notes_text_frame
+            if frame is None:
+                raise InputIssue("constraint_conflict","此页无可编辑备注占位符。")
+            value=edit["replacement"]
+            if edit["mode"]=="append" and old:
+                for line in value.split("\n"):
+                    frame.add_paragraph().text=line
+                value=old+"\n"+value
+            else:
+                frame.text=value
+            if frame.text!=value:
+                raise InputIssue("constraint_conflict","写入后备注不一致。")
+            touched.add(sid)
         elif op=="bar_axis" and axis:
             touched.add(sid)
         elif op == "chart_point":
@@ -681,7 +704,8 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
             review.apply_bar_axis(by_id[sid],axis)
             axes.append(axis)
         applied.append(edit)
-    compositions = format_edits(prs, touched) if format_edits else {}
+    body_targets={e.get("slide_id") for e in applied if e.get("target")!="notes"}
+    compositions = format_edits(prs, touched & body_targets) if format_edits else {}
     references = []
     if any(e.get("update_references") is True and e["op"]=="reorder" for e in edits):
         from .native_frames import renumber_references

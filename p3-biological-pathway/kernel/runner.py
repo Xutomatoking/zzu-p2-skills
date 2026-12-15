@@ -16,6 +16,7 @@ import time
 from .reliability import InputIssue, explain, load_case, material_issue, require_material
 
 from . import contract as contract_mod
+import re
 from . import cim as cim_mod
 from . import evidence as ev_mod
 from . import exportcheck, fonts as fonts_mod, layout as lay, materials as mat_mod
@@ -148,16 +149,43 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
         else:
             chinese=any("\u4e00"<=c<="\u9fff" for c in (task.strip() or "".join(str(r.get("quote","")) for r in cim["relations"])))
         if not title:
-            title=next((b["text"].strip() for _,b in mat_mod.all_blocks(materials)
-                        if b.get("kind")=="heading" and 0<len(b["text"].strip())<=36),
-                       "节点关系与方向" if chinese else "Connections and direction")
+            # A list heading describes a subset, never the scope of the whole diagram.
+            title="节点关系与方向" if chinese else "Connections and direction"
+            if not materials.get("scoped_lists"):
+                for _,block in mat_mod.all_blocks(materials):
+                    label=block["text"].strip().strip("#* ")
+                    if (block.get("kind")=="heading" and 0<len(label)<=36 and "\n" not in label
+                        and not cim_mod._LIST_TITLE.fullmatch(label.strip(":：")) and not cim_mod._list_entry(label)
+                        and not cim_mod._QUALIFIER.search(label) and not label.endswith((":", "："))):
+                        title=label
+                        break
         profile={**profile,"chinese_key":chinese}
     if not title and profile.get("fallback_title"):
         title = next((b["text"] for _, b in mat_mod.all_blocks(materials)
                       if b["kind"]=="heading" and 0<len(b["text"].strip())<=36),profile["fallback_title"])
     title = title or _title_from(materials) or "Scientific schematic"
-    scene = scene_mod.build_figure(cim, profile, engine, constraints, materials, title)
-    scene_b = scene_mod.build_figure(cim, profile, engine, constraints, materials, title)
+    def build_scene():
+        scene=scene_mod.build_figure(cim,profile,engine,constraints,materials,title)
+        scene["meta"]["caption_language"]="zh" if profile.get("chinese_key") else "en"
+        pending=materials.get("scoped_lists") or []
+        if (profile.get("id")!="p3" or not pending or cim.get("entities") or cim.get("relations")
+                or any(item.get("layer")!="title" for item in scene["items"])):
+            return scene
+        first=pending[0]
+        header,entry=first["heading"],first["source"]
+        if not all(ev_mod.verify(e,materials)["ok"] for e in (header,entry)):
+            return scene
+        w,h=scene["canvas"]["w"],scene["canvas"]["h"]
+        loc=f'{entry["locator"]} [{entry["char_start"]},{entry["char_end"]})'
+        language=profile["chinese_key"]
+        items=scene_mod.pending_items(w,h,engine,language,header["quote"].strip().strip("#* "),entry["quote"],loc,len(pending))
+        if items:
+            scene["items"]=items
+            scene["meta"].update(pending_review=True,review_language="zh" if language else "en",
+                                 title="暂无已确认连线" if language else "No confirmed connections")
+        return scene
+    scene=build_scene()
+    scene_b=build_scene()
 
     artifacts, export_checks, previews = _render_figure(scene, profile, out_dir, fontset, engine,
                                                       constraints.get("canvas_px"))
@@ -209,6 +237,20 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
             points=qa_report["crossing_points"]))
     if profile.get("id")=="p3" and use_evidence:
         qa_report["edge_readback"]=_read_pathway_links(os.path.join(out_dir,"figure.svg"),cim)
+        # A diagram may have perfectly drawn edges and still omit an entire line.
+        manual=list(materials.get("scoped_lists",[]))
+        names={e["id"]:e["label"] for e in cim.get("entities",[])}
+        pairs={(names.get(r["src"]),names.get(r["dst"])) for r in cim.get("relations",[]) if r.get("confidence")=="verified"}
+        for sentence,anchor in cim_mod._sentence_records(materials):
+            direct=re.fullmatch(r"([A-Z][A-Za-z0-9_-]{1,29})(?:\s+(?:binds(?: to)?|modifies|activates|inhibits|interacts with)\s+|\s*(?:修饰|结合|激活|抑制)\s*)([A-Z][A-Za-z0-9_-]{1,29})[。.]?",sentence)
+            if direct and direct.groups() not in pairs and all(sum(q.isupper() for q in word)>=2 for word in direct.groups()):
+                manual.append(dict(reason="statement_not_drawn",detail="原文中的符号或关系未能确认，须核对原句。",source=anchor))
+        if manual:
+            if not (profile.get("columns") or profile.get("cim",{}).get("resolve_unknown")):
+                uncertainty.extend(manual)
+            val["issues"].extend(manual)
+            val["ok"]=False
+            qa_report["missing_lines"]=manual
         for row in qa_report["edge_readback"]:
             if not row["ok"]:
                 problem=dict(item=row["edge"],reason="svg_edge_mismatch",detail=row)
@@ -276,6 +318,9 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
             issue = InputIssue("constraint_conflict","节点数量超过单图容量。请按条件或子图拆分，复核未画出的关系。")
         elif blocked & {"conflicting_polarity","ambiguous_alias","dependency_conflict","undirected_association"}:
             issue = InputIssue("semantic_incomplete","别名或关系方向冲突。已隔离争议项，请核对原文及对应条件。")
+    if not issue and materials.get("scoped_lists") and "cim" in sc["failed"]:
+        group_count=len(materials["scoped_lists"])
+        issue=InputIssue("semantic_incomplete",f"有 {group_count} 组原文带有限定语，未作为确定连线。请对照 caption.md 和 qa.missing_lines 复核分组标题与引文。")
     if not qa_report.get("plan_view",{}).get("ok",True):
         issue = InputIssue("constraint_conflict","俯视图坐标、占位重叠或标注需复核，详见 qa.plan_view。")
     if qa_report.get("unknown_downstream"):
@@ -300,16 +345,17 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
 # ------------------------------------------------------------------ cim
 def _build_cim(profile, materials, work_dir, cim_path, stage, quiet):
     explicit = cim_path or os.path.join(work_dir, "cim.json")
-    if cim_path and os.path.exists(cim_path):
-        cached = read_json(cim_path, None)
-        if cached and isinstance(cached.get("entities"), list):
-            log("using agent-authored cim: %s" % cim_path, quiet)
-            return cached
-    if stage == "build" and os.path.exists(explicit):
-        cached = read_json(explicit, None)
-        if cached and isinstance(cached.get("entities"), list):
-            log("using cached cim from work dir", quiet)
-            return cached
+    if cim_path or (stage=="build" and os.path.exists(explicit)):
+        if not os.path.isfile(explicit):
+            raise InputIssue("missing_input:cim","找不到指定校订文件，保留已有工作稿。请核对 --cim 绝对路径。")
+        try:
+            cached=read_json(explicit,None)
+        except (OSError, ValueError):
+            cached=None
+        if not isinstance(cached,dict) or not isinstance(cached.get("entities"),list):
+            raise InputIssue("parse_error:cim","校订文件无效，须包含 entities 列表。已停止重建并保留工作稿。")
+        log("using reviewed CIM: %s" % explicit,quiet)
+        return cached
     if profile.get("cim_mode") == "naive":
         return _naive_cim(materials, profile)
     if profile["layout"].get("grammar") == "axes":
@@ -345,13 +391,14 @@ def _read_pathway_links(path, model):
         return node
     rows=[]
     for e in model["relations"]:
-        if e.get("confidence")!="verified" or e["type"] not in ("activates","inhibits","degrades","translocates"):
+        pending=e.get("direction")=="undetermined" and e["type"]=="unknown"
+        if not pending and (e.get("confidence")!="verified" or e["type"] not in ("activates","inhibits","degrades","translocates","binds","modifies","interacts","secretes")):
             continue
         key="e_"+e["id"]
         bar=e["type"] in ("inhibits","degrades")
         row=dict(edge=key,source=names.get(e["src"]),target=names.get(e["dst"]),relation=e["type"],
                  condition=e.get("condition"),locator=(e.get("evidence") or {}).get("locator"),
-                 symbol="bar" if bar else "arrow",ok=False)
+                 symbol="unknown" if pending else "bar" if bar else {"binds":"dot","modifies":"open","interacts":"line"}.get(e["type"],"arrow"),ok=False)
         try:
             line=unique(key)
             pts=coords(line)
@@ -362,7 +409,35 @@ def _read_pathway_links(path, model):
                 raise ValueError("zero approach")
             dx,dy=dx/length,dy/length
             dest=graph["n_"+e["dst"]]
-            if bar:
+            required={"bar":{"_bar"},"dot":{"_dot"},"open":{"_o1","_o2"},"arrow":{"_head"},"line":set(),"unknown":set()}[row["symbol"]]
+            present={suffix for suffix in ("_head","_dot","_bar","_o1","_o2") if graph[key+suffix]}
+            if required!=present or any(unique(key+suffix).get("data-cim")!=e["id"] for suffix in required):
+                raise ValueError("wrong marker family")
+            if row["symbol"]=="dot":
+                marker=unique(key+"_dot")
+                x,y,rx,ry=[float(marker.get(k)) for k in ("cx","cy","rx","ry")]
+                terminal=(abs(rx-ry)<.08 and rx>1 and hypot(x-end[0],y-end[1])<.08 and
+                          marker.get("fill") not in (None,"none","transparent"))
+                attached=any(border((x+dx*i/10,y+dy*i/10),box)<.08 for box in dest for i in range(1,51))
+            elif row["symbol"]=="open":
+                marker=unique(key+"_o1")
+                wings=[]
+                for part in (marker,unique(key+"_o2")):
+                    x,y,u,v=[float(part.get(k)) for k in ("x1","y1","x2","y2")]
+                    if hypot(x-end[0],y-end[1])>.08 or (x-u)*dx+(y-v)*dy<=1:
+                        raise ValueError("detached wing")
+                    wings.append((u-x)*dy-(v-y)*dx)
+                terminal=wings[0]*wings[1]<-1 and abs(sum(wings))<.1
+                attached=any(border(end,n)<.08 for n in dest)
+            elif pending:
+                marker=unique(key+"_lbl")
+                terminal=(marker.text or "").strip()=="?"
+                attached=any(border(end,n)<.08 for n in dest)
+            elif row["symbol"]=="line":
+                marker=line
+                terminal=True
+                attached=any(border(end,n)<.08 for n in dest)
+            elif bar:
                 marker=unique(key+"_bar")
                 x,y,u,v=[float(marker.get(k)) for k in ("x1","y1","x2","y2")]
                 terminal=(abs((u-x)*dx+(v-y)*dy)<.08 and hypot(x-u,y-v)>3 and
@@ -378,7 +453,7 @@ def _read_pathway_links(path, model):
             condition=(not e.get("condition") or e["condition"] in (unique(key+"_lbl").text or ""))
             row.update(source_bound=linked,target_bound=attached,symbol_bound=terminal,condition_visible=condition,
                        ok=linked and attached and terminal and condition and
-                          bool(line.get("stroke-dasharray"))==(e["type"]=="translocates") and
+                          bool(line.get("stroke-dasharray"))==(pending or e["type"]=="translocates") and
                           line.get("data-cim")==marker.get("data-cim")==e["id"])
         except (ValueError,KeyError,IndexError,TypeError):
             row["error"]="missing_or_ambiguous_element"
@@ -676,14 +751,38 @@ def _write_figure_outputs(out_dir, work_dir, result, scene, materials, cim, font
     write_json(os.path.join(work_dir, "scene.json"), scene)
     result["qa"]["seconds"] = round(time.time() - t0, 3)
     write_json(os.path.join(out_dir, "result.json"), result)
-    write_json(os.path.join(work_dir, "run.json"),
-               {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
-                "env": env_fingerprint(), "finished": now_iso()})
+    try:
+        write_json(os.path.join(work_dir, "run.json"),
+                   {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
+                    "env": env_fingerprint(), "finished": now_iso()})
+    except OSError as exc:
+        print("Optional run log unavailable:",type(exc).__name__)
 
 
 def _caption_md(cim, scene, qa):
     units = qa["measurement_units"]
     caption = ["# " + scene["meta"]["title"], ""]
+    pending=[item for item in qa.get("missing_lines",[]) if item.get("reason")=="qualified_list"]
+    zh=scene["meta"].get("caption_language")=="zh"
+    if pending:
+        rejected=[]
+        qualified=[]
+        for item in pending:
+            heading=cim_mod._title_text(item["heading"]["quote"])
+            negative=re.fullmatch(r"(?i)(?:rejected|excluded|refuted|disproved) (?:links|edges|relations|relationships)|(?:已否决|已排除|已驳回|已否定)关系(?:清单|列表)?",heading)
+            (rejected if negative else qualified).append(item)
+        for group,subtitle in [(rejected,"原文明确排除" if zh else "Excluded by the source"),
+                               (qualified,"带限定语的原文（未绘为确定连线）" if zh else "Qualified text (excluded from confirmed connections)")]:
+            if not group:continue
+            caption.extend(["## "+subtitle,""])
+            for item in group:
+                for key in ("heading","source"):
+                    rec=item[key]
+                    caption.append(f'- {rec["locator"]} [{rec["char_start"]},{rec["char_end"]})')
+                    caption.extend("    "+line for line in rec["quote"].splitlines())
+            caption.append("")
+        if scene["meta"].get("pending_review"):
+            return "\n".join(caption)
     labels = {}
     if binding := qa.get("data_binding"):
         groups = list(dict.fromkeys(mark["group"] for mark in binding["marks"]))
@@ -715,21 +814,35 @@ def _caption_md(cim, scene, qa):
                 continue
             caption.append(f"{letter} · {role.title()} — " + " / ".join(e["label"] for e in acts[role]))
         caption.append("")
-    caption.append("Measurement units and statistical notation: " + (", ".join(units) if units else
-                   "no measurement unit identified in the source."))
+    if units:
+        caption.append(("计量单位与统计符号  " if zh else "Units and statistical notation  ")+", ".join(units))
     for panel in scene["panels"]:
         if panel.get("label"):
-            caption.append("Panel " + panel["label"])
-    caption += ["", "## Legend", ""]
+            caption.append(("分图 " if zh else "Panel ") + panel["label"])
+    caption += ["", "## 图例" if zh else "## Legend", ""]
+    roles={entry["kind"]:entry["label"] for entry in scene["legend"]}
     caption.extend("- %s (%s)" % (entry["label"], entry["color"]) for entry in scene["legend"])
+    symbols={r["relation"]:r["symbol"] for r in qa.get("edge_readback",[]) if r.get("ok")}
+    names={"dot":("实心圆点","Solid dot"),"line":("直线","Line"),"open":("空心箭头","Open arrow"),
+           "bar":("横杠","T-bar"),"arrow":("箭头","Arrow"),"unknown":("问号","Question mark")}
     for item in scene["items"]:
-        if item["id"] in ("axis_title", "footnote"):
+        key=item["id"]
+        if key in ("axis_title","footnote"):
             caption.append(item["s"])
-    caption += ["", "## Source records", ""]
+        if item["t"]!="text" or item.get("layer")!="legend":continue
+        label=None
+        if key=="lg_verified":label="实线" if zh else "Solid line"
+        if key=="lg_inferred":label="虚线" if zh else "Dashed line"
+        if key.startswith("lg_") and key.endswith("_key"):
+            symbol=symbols.get(key[3:-4])
+            if symbol in names:label=names[symbol][0 if zh else 1]
+        if label:
+            caption.append("- "+label+" · "+item["s"])
+    caption += ["", "## 来源记录" if zh else "## Source records", ""]
     for entity in cim["entities"]:
         src = entity.get("source") or {}
         if src.get("quote") and src.get("locator"):
-            role = entity["kind"]
+            role = roles.get(entity["kind"],entity["kind"])
             if role in ("question", "method", "result"):
                 role = {"question": "A · Question", "method": "B · Method", "result": "C · Result"}[role]
             caption.append("- %s · %s [%s] — %s" % (role, labels.get(entity["id"], entity["label"]), src["locator"], src["quote"]))
@@ -844,7 +957,12 @@ def guard(fn, profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     try:
         case = load_case(input_dir)
     except InputIssue:
-        case = {}
+        raw=read_json(os.path.join(input_dir,"case.json"),{}) or {}
+        case=raw.copy() if isinstance(raw,dict) else {}
+        fields=case.get("output_contract")
+        if isinstance(fields,dict):
+            fields=fields.get("fields")
+        case["output_contract"]=[k for k in fields if isinstance(k,str)] if isinstance(fields,list) else []
     result = {"case_id": case.get("case_id") or case.get("id") or "unknown", "status": "failed",
               "uncertainty": [], "change_log": [], "artifacts": {}, "export_checks": {},
               "qa": {}, "sources": [], "_contract_report": {"covered": 0, "fallback": 0,

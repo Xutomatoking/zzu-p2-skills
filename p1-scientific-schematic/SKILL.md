@@ -9,6 +9,10 @@ description: Turn a source paper or figure legend into an editable relationship 
 
 **入口文件** [`p1-scientific-schematic/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p1-scientific-schematic/SKILL.md)
 
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+同名材料按输入目录下的相对路径核对。交付前对照来源表检查每个部件的名称和连接关系。修订已有 SVG 时，核对修改前后的图元 ID、位置和证据，保留其余部件。
+
 ## 读图、修订与复跑
 
 1. 先查看实际工单与材料。区分已有 SVG 的勘误、新绘图和数值更新。若没有原图修订要求，先运行下文的单命令流程，在输出目录保留首版及检查结果。确认面板、实体名称和单位后再改模型。
@@ -29,7 +33,9 @@ description: Turn a source paper or figure legend into an editable relationship 
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work --source-svg original.svg --revision-plan /app/work/plan.json
 ```
 
-计划为 JSON 对象，`evidence` 按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
+文字校订可引用可搜索的 PDF。例如证据项 `{"file":"inspection.pdf","page":2,"quote":"Probe T2 read 24.8 °C."}` 表示第二页的唯一引文。页码从 1 开始，原句须落在一个文本块内，空白按单空格处理。用 `edit_log.json` 里的文件哈希、页码、块序号和字符范围核对原件。扫描页或重复引文需补证。父文字只有一条独立的 `tspan` 链时可按父 ID 修改，多个片段需精确指向目标。
+
+计划为 JSON 对象，`evidence` 引用文本时按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
 
 **做什么**：`/input` 里的材料（PDF/DOCX/Markdown/CSV）→ 可编辑 SVG + 矢量 PDF + 600 dpi PNG/TIFF，
 同时给出一份「每个图元 → 原文 locator + 逐字引文」的溯源表和一份机器自检报告。
@@ -216,3 +222,7 @@ python src/reproduce.py --input examples/revision --out output-revision --work w
 ## 原图数值勘误的复核
 
 勘误的引文应包括对象名、读数和单位。检查原图与修改记录中的元素路径、旧值和新值。对于数字开头的文本，原图已有 data-subject、data-series 或明确同行同列名称时，核对能识别的对象名与读数是否相符，成功绑定会在修改项留下 reading_owner。引文来自其他行列或读数被明确否定时应回到原始记录。没有绑定记录时请单独确认对象，尤其是合并单元格、多层变换、重复数值与有歧义的对照句。不要据此改动未指定元素。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查图元与引文、越界和交叉线。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

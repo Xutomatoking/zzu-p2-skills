@@ -22,6 +22,15 @@ def load_case(input_dir):
         raise InputIssue("parse_error:json", "无法读取任务描述 JSON。") from exc
     if not isinstance(case, dict) or not isinstance(case.get("constraints", {}), dict):
         raise InputIssue("parse_error:json", "任务描述和约束必须是 JSON 对象。")
+    contract=case.get("output_contract")
+    if isinstance(contract,dict) and "fields" in contract and set(contract)<= {"fields","required","description","version","type","title"} and contract.get("type","object")=="object":
+        fields=contract["fields"]
+        required=contract.get("required",[])
+        if not isinstance(required,(list,bool)):
+            raise InputIssue("parse_error:json", "required 必须是字段列表或布尔值。")
+        if isinstance(fields,list) and isinstance(required,list):
+            fields=fields+[k for k in required if k not in fields]
+        case["output_contract"]=fields
     for field in ("output_contract", "materials"):
         values = case.get(field, [])
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
@@ -33,8 +42,30 @@ def load_case(input_dir):
     return case
 
 
+def check_declared_files(case,folder,result):
+    from pathlib import Path
+    base=Path(folder).resolve()
+    missing=[]
+    for name in case.get("materials",[]):
+        path=Path(name.replace("\\","/"))
+        file=(base/path).resolve()
+        if path.is_absolute() or ".." in path.parts or not file.is_relative_to(base) or not file.is_file():
+            missing.append(name)
+    if missing:
+        result.setdefault("uncertainty",[]).append(dict(reason="declared_material_missing",files=missing))
+        if result.get("status")=="success":
+            result.update(status="partial",reason_code="missing_input:material",
+                          reason="工单列出的部分材料缺失，请核对文件清单和相对路径。")
+
+
 def material_issue(materials):
     for w in materials["warnings"]:
+        if w["issue"]=="unsupported_material":
+            return InputIssue("incomplete_source",f"材料 {w['file']} 暂无可用的读取器，请提供可读取的副本。")
+        if w["issue"]=="declared_material_missing":
+            return InputIssue("missing_input:material",f"未找到工单列出的材料 {w['file']}，请核对相对路径。")
+        if w["issue"]=="truncated_pages":
+            return InputIssue("incomplete_source",f"未读取全部页面，请按需要调整 SCI_MAX_PAGES 后重跑。{w['detail']}")
         if w["issue"] == "parse_failed":
             fmt = os.path.splitext(w["file"])[1][1:].lower()
             return InputIssue("parse_error:" + fmt, f"无法解析材料文件 {w['file']}。")

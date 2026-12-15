@@ -336,16 +336,17 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
 # ------------------------------------------------------------------ cim
 def _build_cim(profile, materials, work_dir, cim_path, stage, quiet):
     explicit = cim_path or os.path.join(work_dir, "cim.json")
-    if cim_path and os.path.exists(cim_path):
-        cached = read_json(cim_path, None)
-        if cached and isinstance(cached.get("entities"), list):
-            log("using agent-authored cim: %s" % cim_path, quiet)
-            return cached
-    if stage == "build" and os.path.exists(explicit):
-        cached = read_json(explicit, None)
-        if cached and isinstance(cached.get("entities"), list):
-            log("using cached cim from work dir", quiet)
-            return cached
+    if cim_path or (stage=="build" and os.path.exists(explicit)):
+        if not os.path.isfile(explicit):
+            raise InputIssue("missing_input:cim","找不到指定校订文件，保留已有工作稿。请核对 --cim 绝对路径。")
+        try:
+            cached=read_json(explicit,None)
+        except (OSError, ValueError):
+            cached=None
+        if not isinstance(cached,dict) or not isinstance(cached.get("entities"),list):
+            raise InputIssue("parse_error:cim","校订文件无效，须包含 entities 列表。已停止重建并保留工作稿。")
+        log("using reviewed CIM: %s" % explicit,quiet)
+        return cached
     if profile.get("cim_mode") == "naive":
         return _naive_cim(materials, profile)
     if profile["layout"].get("grammar") == "axes":
@@ -712,9 +713,12 @@ def _write_figure_outputs(out_dir, work_dir, result, scene, materials, cim, font
     write_json(os.path.join(work_dir, "scene.json"), scene)
     result["qa"]["seconds"] = round(time.time() - t0, 3)
     write_json(os.path.join(out_dir, "result.json"), result)
-    write_json(os.path.join(work_dir, "run.json"),
-               {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
-                "env": env_fingerprint(), "finished": now_iso()})
+    try:
+        write_json(os.path.join(work_dir, "run.json"),
+                   {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
+                    "env": env_fingerprint(), "finished": now_iso()})
+    except OSError as exc:
+        print("Optional run log unavailable:",type(exc).__name__)
 
 
 def _caption_md(cim, scene, qa):
@@ -910,7 +914,12 @@ def guard(fn, profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     try:
         case = load_case(input_dir)
     except InputIssue:
-        case = {}
+        raw=read_json(os.path.join(input_dir,"case.json"),{}) or {}
+        case=raw.copy() if isinstance(raw,dict) else {}
+        fields=case.get("output_contract")
+        if isinstance(fields,dict):
+            fields=fields.get("fields")
+        case["output_contract"]=[k for k in fields if isinstance(k,str)] if isinstance(fields,list) else []
     result = {"case_id": case.get("case_id") or case.get("id") or "unknown", "status": "failed",
               "uncertainty": [], "change_log": [], "artifacts": {}, "export_checks": {},
               "qa": {}, "sources": [], "_contract_report": {"covered": 0, "fallback": 0,

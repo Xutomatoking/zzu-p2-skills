@@ -9,6 +9,14 @@ description: Turn a research paper into a claim-per-slide academic deck (PPTX + 
 
 **入口文件** [`p6-paper-to-ppt/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p6-paper-to-ppt/SKILL.md)
 
+工单指定母版时，先核对 constraints.template 及母版上的机构标志。报告完成后，逐页对照导出的 PDF 和原始图表。 同名文件请给出相对路径。指定文件缺失或工单与配置冲突时，先补齐或更正，禁止用其他文件替代。
+
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+duration_min 表示包含问答的总分钟数，qa_minutes 表示从总时长中留给问答的分钟数。对照 outline.md、PPTX 讲者备注和 qa.deck.qa_window 检查时间分配。文字明确写“总计 7 分钟，含 1 分钟问答”或“主讲 6 分钟，另加 1 分钟问答”时，均应安排主讲 6 分钟、问答 1 分钟。若问答是否已计入总时长不明确，先查看部分交付的提示，保留待核标记。
+
+先读工单中的总页数、总时长和问答安排。没有显式预算时，可从 task.md 或 case.task 读取无歧义的数字要求。核对 result.json 的 qa.deck.budget_sources 和导出页数。若文字与 constraints 冲突，按显式配置编排并检查差异提示。
+
 ## 最短执行路径
 
 先读原始论文和目标母版。将模板文件名填入 `constraints.template`，已指定的版式用 `constraints.layouts` 按页列出。先做可编辑初稿，再核对逐页主张、原图、统计限定、讲稿与 PDF。如果原文禁止补图，或要求只使用指定原图，设置 `constraints.interval_chart=false`。
@@ -227,3 +235,7 @@ PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF
 - 明确报告单一差值、单位和完整跨零置信区间时，程序按原文的上下限判断区间是否跨零。在有足够空间的宽正文槽中可添加原生 XY 图，菱形是估计值，横线为报告区间，零线表示差值为零。不会据此推断等效、效应方向或另算显著性。比值、多区间混用、缺单位或重叠风险较高时不画。用 `constraints.interval_chart=false` 关闭补图。
 - 单一主结果可以写成 `difference=−1.20 points (95% confidence interval: [−4.70 points, +2.30 points])` 或 `差值为−0.91毫米（95%置信区间：[−2.77毫米，+0.95毫米]）`。核对负号、小数末尾的零和单位。点估计必须带单位，区间两端共用同一单位或各自标明相同单位。遇到多条读数、不同单位、相对指标、括号不完整等情况时保留原句，勿根据相邻数字补图。
 - 在 `interval_reading` 查原文中的值、字符范围和定位。在 `template_report.slides[].interval_chart` 核对每个 `marks` 的原值、工作簿地址、缓存及 PDF 中可见标签。图表可在 PowerPoint 中编辑。数据标签保留原文精度，修改数据后请同步校核标签和标题或重新生成。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查主张出处和参考文献排除情况。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

@@ -1422,6 +1422,8 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
     if compact:
         upper += 9
     gap = (44 if wired else 18) if route else (9 if columns >= 5 else 15 if compact or columns == 4 else 25)
+    if route and not wired and 2<=columns<=4:
+        gap=max(gap,min(32,(x1-x0-78*columns)/(columns-1)))
     if wired and columns > 1 and any(len(group)>1 for group in groups.values()):
         # Extra space for badge placement on steep fan-in and fan-out lines.
         gap = max(gap,min(58,(x1-x0-74*columns)/(columns-1)))

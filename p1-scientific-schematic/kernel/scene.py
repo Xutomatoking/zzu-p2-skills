@@ -533,7 +533,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                 unknown_key = "Dashed open arrow + ? = hypothetical direction (unverified)"
                 if any(r.get("direction") == "undetermined" for r in cim["relations"]):
                     unknown_key += "     Dashed line + ? = direction unknown"
-            keys = [("contains","Outlined group = contained modules"), ("precedes","Arrow = sequence"),
+            keys = [("contains","Blue-gray line = membership"), ("precedes","Arrow = sequence"),
                     ("flows_to","Delivery = transfer"),
                     ("activates","Arrow = activation"), ("inhibits","T-bar = inhibition"),
                     ("degrades","T-bar = degradation"), ("binds","Dot = binding"),
@@ -736,7 +736,7 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
     draw_pts = [list(p) for p in pts[:-1]] + [tip if bar_gap or head in ("open","none") else base]
     membership = profile.get("id")=="p1" and ed.get("type")=="contains"
     out.append(_poly_item(ed["id"],draw_pts,stroke="#668493" if membership else EDGE,
-                          sw=.55 if membership else sw,closed=False,
+                          sw=.85 if membership else sw,closed=False,
                           dash=ed.get("dash"),cim=ed["cim"],layer="edge"))
     if head == "arrow":
         half = size * 0.42

@@ -299,6 +299,8 @@ def run_case(case, input_dir, out_dir, stage="auto"):
                     if not png["ok"] and result["status"]=="success":
                         result.update(status="partial",reason_code="export_failed",reason="修订图 PNG 的实际分辨率不足。")
                         result["uncertainty"].append(dict(reason="png_resolution",detail=png))
+            from kernel.reliability import check_declared_files
+            check_declared_files(case,base,result)
             editor.add_contract(result,case)
             editor.dump(staged/"result.json",result)
             editor.publish(staged,out)

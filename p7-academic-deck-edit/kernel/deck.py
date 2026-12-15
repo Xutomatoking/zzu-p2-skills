@@ -1379,6 +1379,85 @@ def run(profile: dict, input_dir: str, out_dir: str, work_dir: str, stage: str =
     return runner_mod.guard(_run, profile, input_dir, out_dir, work_dir, stage, cim_path, quiet)
 
 
+def _named_presentations(root, case, constraints, mode):
+    """Bind explicit filenames before guessing by generic master names."""
+    from pathlib import Path
+    from .runner import _read_text
+    folder=Path(root).resolve()
+    texts=[case.get("task"),_read_text(os.path.join(root,"task.md"))]
+    brief="\n".join(t for t in texts if isinstance(t,str)).replace("\\","/")
+    preferred={}
+    excluded=set()
+    files=[]
+    for path in folder.rglob("*"):
+        if (path.suffix.lower() not in (".pptx",".potx") or path.name.startswith("~$")
+            or not path.is_file() or not path.resolve().is_relative_to(folder)):
+            continue
+        files.append(path.relative_to(folder).as_posix())
+    # Resolve named inputs even if they are absent. A different file is never a substitute.
+    directive = (r"(?P<role>原稿|初稿|原件|原始文件|编辑|保留|套用模板|模板|母版|套用|使用|"
+                 r"\b(?:original(?: deck)?|source(?: deck)?|edit|master|template|apply|use|migrate|adapt))"
+                 r"[\s:：]*(?:[“‘《\x60\"'](?P<quoted>[^”’》\x60\"'\n]+?\.p[op]tx)[”’》\x60\"']|"
+                 r"(?P<simple>[\w./-]+?\.p[op]tx)(?![A-Za-z0-9_/-]))")
+    for hit in re.finditer(directive,brief,re.I):
+        if re.search(r"(?:禁止|不要|勿|不用|避免|忽略|无需|do not|don't|avoid)\s*$",brief[:hit.start()],re.I):
+            continue
+        path=(hit["quoted"] or hit["simple"]).removeprefix("./")
+        if any(re.match(re.escape(name)+r"(?![A-Za-z0-9_/-])",brief[hit.start("simple"):],re.I)
+               for name in files) and hit["simple"]:
+            continue
+        candidates=[f for f in files if f.casefold()==path.casefold() or Path(f).name.casefold()==path.casefold()]
+        if len(candidates)>1:
+            raise InputIssue("constraint_conflict","存在同名演示文稿，请写出相对路径。",candidates=candidates)
+        if not candidates:
+            source=mode=="edit" or re.fullmatch(r"原稿|初稿|原件|原始文件|编辑|保留|original.*|source.*|edit|migrate|adapt",hit["role"],re.I)
+            code="missing_input:starting_deck" if source else "missing_input:template"
+            raise InputIssue(code,"工单指定的文件不存在，请补齐原件或更正路径。",file=path)
+    named=set()
+    for name in files:
+        aliases=[name]
+        if "/" in name and sum(Path(f).name.casefold()==Path(name).name.casefold() for f in files)==1:
+            aliases.append(Path(name).name)
+        for alias in aliases:
+            for m in re.finditer(r"(?<![A-Za-z0-9_./-])"+re.escape(alias)+r"(?![A-Za-z0-9_/-])",brief,re.I):
+                left=brief[max(0,m.start()-50):m.start()].rstrip(" \t:：\x60\"'“‘《")
+                right=brief[m.end():m.end()+34].lstrip(" \t\x60\"'”’》")
+                if re.search(r"(?:不要使用|不用|不要用|禁止使用|勿用|忽略|无需|do not use|ignore|avoid|instead of)$",left,re.I):
+                    excluded.add(name)
+                    continue
+                named.add(name)
+                role=None
+                if re.search(r"(?:原稿|原件|初稿|原始文件|保留|编辑|source(?: deck)?|original(?: deck)?|edit|migrate|adapt)$",left,re.I):
+                    role="source_deck"
+                elif (name.lower().endswith(".potx") or re.search(r"(?:模板|母版|套用|template|master|apply)$",left,re.I)
+                      or re.match(r"(?:作为|为|作)(?:目标)?(?:模板|母版)|as (?:the )?(?:template|master)\b",right,re.I)):
+                    role="template"
+                if role:
+                    preferred.setdefault(role,set()).add(name)
+    roles=("source_deck",) if mode=="edit" else ("template","source_deck") if mode=="template" else ("template",)
+    for role in roles:
+        if constraints.get(role):
+            requested=str(constraints[role]).replace("\\","/").removeprefix("./")
+            named_role=preferred.get(role,set())
+            if requested in excluded or (named_role and named_role!={requested}):
+                raise InputIssue("constraint_conflict","工单与配置指定的文件不一致。",candidates=sorted(named_role|{requested}))
+            continue
+        other="template" if role=="source_deck" else "source_deck"
+        choices=preferred.get(role,set())-{constraints.get(other)}
+        if not choices and role=="template" and mode!="edit":
+            choices=named-excluded-preferred.get(other,set())-{constraints.get(other)}
+        elif not choices and role=="source_deck" and (mode=="edit" or (mode=="template" and constraints.get("template"))):
+            choices={n for n in named-excluded-preferred.get(other,set())-{constraints.get(other)} if n.lower().endswith(".pptx")}
+        if len(choices)==1 and not choices & excluded:
+            constraints[role]=next(iter(choices))
+        elif len(choices)>1 or (choices & excluded) or (excluded and not choices and role==roles[0]):
+            raise InputIssue("constraint_conflict",f"无法唯一确认 {role}，请在 constraints 中指定文件。",candidates=sorted(choices))
+    if mode=="template" and constraints.get("source_deck") and constraints.get("source_deck")==constraints.get("template"):
+        raise InputIssue("constraint_conflict","原始文件和目标模板不能相同。")
+    case["constraints"]=constraints
+    return excluded
+
+
 def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     t0 = time.time()
     ensure_dir(out_dir)
@@ -1389,11 +1468,24 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     if profile.get("id")=="p6" and (constraints.get("source_deck") or case.get("source_deck")):
         constraints.setdefault("source_deck",case.get("source_deck"))
         mode = "edit"
+    excluded = _named_presentations(input_dir,case,constraints,mode)
+    # An explicit revision must never silently select the default plan.
+    if cim_path is not None:
+        key="edits" if mode=="edit" else "slides"
+        if not os.path.isfile(cim_path):
+            raise InputIssue("missing_input:cim","指定的校订文件不存在，未使用默认方案。请核对 --cim 的绝对路径。")
+        try:
+            reviewed=read_json(cim_path,None)
+        except (ValueError,OSError):
+            reviewed=None
+        rows=reviewed.get(key) if isinstance(reviewed,dict) else None
+        if not isinstance(rows,list) or not rows or not all(isinstance(r,dict) and r for r in rows):
+            raise InputIssue("parse_error:cim",f"校订文件需提供非空 {key} 对象列表。已停止，未替换原稿。")
     if mode in ("edit", "template"):
         from . import native_tasks
         from .runner import _read_text
         brief = _read_text(os.path.join(input_dir, "task.md"))
-        native_tasks.resolve(input_dir, constraints, mode, brief)
+        native_tasks.resolve(input_dir, constraints, mode, brief, excluded)
         case["constraints"] = constraints
     cached = os.path.isfile(os.path.join(work_dir, "deck.json")) and profile.get("spec_mode") != "rules"
     text_only = not (mode or cim_path or cached) and stage == "auto"
@@ -1524,6 +1616,12 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                     raise InputIssue("constraint_conflict", "重排指令需要幻灯片编号列表。")
             elif not isinstance(edit.get("slide_id"), int):
                 raise InputIssue("constraint_conflict", "编辑指令需要目标页编号。")
+            elif op=="write_notes" and profile.get("id")=="p7":
+                if (edit.get("target")!="notes" or edit.get("mode") not in ("append","replace")
+                        or not isinstance(edit.get("before"),str) or not isinstance(edit.get("replacement"),str)
+                        or not edit["replacement"].strip()):
+                    raise InputIssue("constraint_conflict","请指定原备注、备注操作和完整新文本。")
+                continue
             elif op == "bar_axis" and profile.get("id")=="p7":
                 continue
             elif op == "chart_point":
@@ -2181,9 +2279,12 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     write_text(os.path.join(out_dir, "selfcheck.md"), _selfcheck_md(sc))
     result["qa"]["seconds"] = round(time.time() - t0, 3)
     write_json(os.path.join(out_dir, "result.json"), result)
-    write_json(os.path.join(work_dir, "run.json"),
-               {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
-                "finished": now_iso()})
+    try:
+        write_json(os.path.join(work_dir, "run.json"),
+                   {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
+                    "finished": now_iso()})
+    except OSError as exc:
+        print("Optional run log unavailable:",type(exc).__name__)
     return result
 
 

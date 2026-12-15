@@ -1507,7 +1507,9 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
                   change_log=changes, case_files=case_files,
                   recipe_sha256=hashlib.sha256((output/"chart_recipe.json").read_bytes()).hexdigest(),
                   _contract_report={"covered":len(mapped),"fields":fields,"mapped":mapped,"fallback":len(unhandled),"unresolved":unhandled})
-    write_json(str(output/"selfcheck.json"),{"ok":ok,"checks":checks})
+    from kernel.reliability import check_declared_files
+    check_declared_files(case,input_dir,result)
+    write_json(str(output/"selfcheck.json"),{"ok":result["status"]=="success","checks":checks})
     write_json(str(output/"result.json"),result)
     return result
 

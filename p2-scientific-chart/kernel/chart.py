@@ -131,7 +131,9 @@ def build(model, profile, engine):
     def y(value):
         return bottom - (bottom - top) * (value / tick - first) / (last - first)
 
-    label("panel_A", 5, 12, "A", pt=8)
+    panel=cfg.get("panel_label","")
+    if panel:
+        label("panel_A", 5, 12, panel, pt=8)
     label("axis_title", left, 12, cfg["axis_label"] + " ± " + cfg["error_label"], pt=8)
     for i in range(first, last + 1):
         yy = y(i * tick)
@@ -171,7 +173,7 @@ def build(model, profile, engine):
         cursor += 18 + engine.width(s, size)
     qa = layout.geometry_qa({"nodes": marks + boxes, "edges": []}, (w, h), 0)
     return {"kind": "figure", "units": "pt", "canvas": {"w": w, "h": h, "dpi": cv["dpi"]},
-            "items": items, "panels": [{"id": "plot", "label": "A", "qa": qa}],
+            "items": items, "panels": [{"id": "plot", "label": panel, "qa": qa}],
             "data_mapping": [{"mark": "mark_" + e["id"], "group": e["group"],
                               "series": e["kind"], "values": values[e["id"]],
                               "source": e["source"]} for e in entities],

@@ -16,12 +16,12 @@ def _number(value):
     return int(value) if value.isdecimal() else _DIGITS.index(value)
 
 
-def resolve(folder, constraints, mode, brief):
+def resolve(folder, constraints, mode, brief, excluded=()):
     key = "source_deck" if mode == "edit" else "template"
     allowed = {".pptx"} if mode == "edit" else {".pptx", ".potx"}
     if mode == "template":
         decks = [p.name for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in allowed
-                 and not p.name.startswith("~$")]
+                 and p.name not in excluded and not p.name.startswith("~$")]
         if len(decks) == 2:
             for field, pattern in (("source_deck", r"原稿|初稿|starting|original|source[_ -]?deck"),
                                    ("template", r"模板|template|\.potx$")):
@@ -41,7 +41,7 @@ def resolve(folder, constraints, mode, brief):
             raise InputIssue("constraint_conflict", "原稿与目标模板必须是不同文件。")
     if not constraints.get(key):
         files = sorted(p.name for p in Path(folder).iterdir() if p.is_file()
-                       and p.suffix.lower() in allowed and not p.name.startswith("~$")
+                       and p.suffix.lower() in allowed and p.name not in excluded and not p.name.startswith("~$")
                        and (mode != "template" or p.name != constraints.get("source_deck")))
         named = [f for f in files if f in brief]
         if len(named) == 1:

@@ -9,6 +9,10 @@ description: 按实验记录、设备表或原 SVG 生成与修订实验装置�
 
 **入口文件** [`p4-apparatus-route/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p4-apparatus-route/SKILL.md)
 
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+同一设备多次出现时按原始步骤编号和 device_id 区分。检查入口、出口、分支、回路与箭头方向，再复核每个步骤的数值和单位。修订模式也需检查完整材料清单。
+
 ## 从接线记录到可复核的实图
 
 转述水路时先找中间设备。比如“水从集水箱经增压泵流入换热器。”对应两条物料边，增压泵独立成节点。多台串联需明确先后，例如“循环水从储水槽依次经过供水泵、流量计和散热器，最后回到储水槽。”原句作为各段共同证据。回到的设备须在本句上游出现。遇到替代路径、否定、不明确的串并联，先核对原件。不能从途经顺序推断端口。另列的信号线保留中文“出”“入”标注和原始端口号。
@@ -32,7 +36,9 @@ description: 按实验记录、设备表或原 SVG 生成与修订实验装置�
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work --source-svg original.svg --revision-plan /app/work/plan.json
 ```
 
-计划为 JSON 对象，`evidence` 按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
+文字校订可引用可搜索的 PDF。例如证据项 `{"file":"inspection.pdf","page":2,"quote":"Probe T2 read 24.8 °C."}` 表示第二页的唯一引文。页码从 1 开始，原句须落在一个文本块内，空白按单空格处理。用 `edit_log.json` 里的文件哈希、页码、块序号和字符范围核对原件。扫描页或重复引文需补证。父文字只有一条独立的 `tspan` 链时可按父 ID 修改，多个片段需精确指向目标。
+
+计划为 JSON 对象，`evidence` 引用文本时按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
 
 先根据原件选路径。修图保留原 SVG 和未指定元素。新图先列出每条物料、信号、分流和回流的原句及起终点，再与实际图中箭头逐一核对。特别检查箭头记法之后的自然语言补充。出现遗漏时先补证据与连接，禁止把已有主线当作全部任务。
 
@@ -101,3 +107,7 @@ device_id（设备编号）提供时逐行非空唯一，前驱及回流按 ID �
 勘误的引文应包括对象名、读数和单位。检查原图与修改记录中的元素路径、旧值和新值。对于数字开头的文本，原图已有 data-subject、data-series 或明确同行同列名称时，核对能识别的对象名与读数是否相符，成功绑定会在修改项留下 reading_owner。引文来自其他行列或读数被明确否定时应回到原始记录。没有绑定记录时请单独确认对象，尤其是合并单元格、多层变换、重复数值与有歧义的对照句。不要据此改动未指定元素。
 
 中文接线记录中，节点号只用于定位。以线路编号 R 配对两端，“出”“入”后逐字保留原端口名。复核时按线号分别核对发送设备、接收设备、两端端口和信号线型，不能把端口名 IN 或 OUT 当作方向说明删除。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查步骤来源、设备行和交叉线。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

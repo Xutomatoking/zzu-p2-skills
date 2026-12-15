@@ -9,6 +9,12 @@ description: 在需要按听众、演讲时长和页数预算安排学术汇报�
 
 **入口文件** [`p8-academic-outline/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p8-academic-outline/SKILL.md)
 
+按工单的 constraints.template 或模板文件名核对实际母版，再检查首张幻灯片和讲稿中的主张、数据区间和观众信息。 同名文件请给出相对路径。指定文件缺失或工单与配置冲突时，先补齐或更正，禁止用其他文件替代。
+
+先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+打开 presenter.html 对照主张、时间段、引文和出处。用“查备答”检索现场追问，返回主讲后确认计时状态。出现待核提示时先回到原始材料，勿把未通过定位复核的引文用作答复。
+
 ## 最短执行路径
 
 先锁定听众、页数、主讲和问答预算。指定版式写入 `constraints.layouts`，模板写入 `constraints.template`。先交付初稿，再核验主讲与备答的边界，打开 `presenter.html` 逐页排练、查引文和备答，按实际用时重跑。只允许原图时设 `constraints.interval_chart=false`。
@@ -133,3 +139,7 @@ PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF
 ## 离线试讲与备答
 
 打开 `presenter.html`。页面缩略图、主张、出处、适用范围和讲者备注均在本地，离开网络也可使用。需要 JavaScript 才可计时、查找和切页。点击“开始排练”从第 1 页计时，逐页点击“下一页”。查备答会暂停主讲，返回后手工继续，最后一页点“结束并记录”。仅记录手动切页所花的时间，不能评价讲述好坏。浏览器刷新前将输出框内的 `rehearsal_seconds` 和 `rehearsal_sha256` 合并到原 `constraints` 并重跑。完整记录必须与主张及顺序一致。该入口只测主讲，压缩稿复测按上文的单独流程。打印时主讲和备答分区呈现，答复仅引用可按原字符范围复查的原文。
+
+## 交付前复查
+
+完整生成后运行 `python3 /skills/weekly-skill/src/check_example.py --verify-delivery /app/output /input/case.json`，路径随实际目录调整。重点检查提问、证据定位及讲解总时长。对照原材料处理 issues，无法解决时保留限制。uncertainty 是待核记录数，逐项阅读 result.json。局部修订和分阶段任务若缺少标准报告，按实际工单核验，不能据此宣称全面通过。

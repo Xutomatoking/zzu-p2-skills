@@ -663,9 +663,12 @@ def _write_figure_outputs(out_dir, work_dir, result, scene, materials, cim, font
     write_json(os.path.join(work_dir, "scene.json"), scene)
     result["qa"]["seconds"] = round(time.time() - t0, 3)
     write_json(os.path.join(out_dir, "result.json"), result)
-    write_json(os.path.join(work_dir, "run.json"),
-               {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
-                "env": env_fingerprint(), "finished": now_iso()})
+    try:
+        write_json(os.path.join(work_dir, "run.json"),
+                   {"profile": profile.get("id"), "elapsed_s": result["qa"]["seconds"],
+                    "env": env_fingerprint(), "finished": now_iso()})
+    except OSError as exc:
+        print("Optional run log unavailable:",type(exc).__name__)
 
 
 def _caption_md(cim, scene, qa):
@@ -831,7 +834,12 @@ def guard(fn, profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     try:
         case = load_case(input_dir)
     except InputIssue:
-        case = {}
+        raw=read_json(os.path.join(input_dir,"case.json"),{}) or {}
+        case=raw.copy() if isinstance(raw,dict) else {}
+        fields=case.get("output_contract")
+        if isinstance(fields,dict):
+            fields=fields.get("fields")
+        case["output_contract"]=[k for k in fields if isinstance(k,str)] if isinstance(fields,list) else []
     result = {"case_id": case.get("case_id") or case.get("id") or "unknown", "status": "failed",
               "uncertainty": [], "change_log": [], "artifacts": {}, "export_checks": {},
               "qa": {}, "sources": [], "_contract_report": {"covered": 0, "fallback": 0,

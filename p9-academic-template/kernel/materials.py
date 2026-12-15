@@ -51,9 +51,30 @@ def load(input_dir: str, quiet: bool = True, verbatim_csv: bool = False, pdf_tab
          filenames=None) -> dict:
     """Parse every material file under input_dir into sources + tables."""
     sources, tables, warnings = [], [], []
-    for path in discover_files(input_dir):
-        if filenames is not None and os.path.basename(path) not in filenames:
-            continue
+    if filenames is None:
+        paths=discover_files(input_dir)
+    else:
+        # Preserve sorted source IDs while allowing two folders to contain the same basename.
+        from pathlib import Path
+        root=Path(input_dir).resolve()
+        paths=[]
+        for name in sorted(set(filenames)):
+            rel=Path(name.replace("\\","/"))
+            resolved=(root/rel).resolve()
+            if rel.is_absolute() or ".." in rel.parts or not resolved.is_relative_to(root) or not resolved.is_file():
+                warnings.append({"file":name,"issue":"declared_material_missing","detail":"Required input not found under the input root."})
+                continue
+            if rel.suffix.lower() not in TEXT_EXT|DOC_EXT:
+                if rel.suffix.lower() not in {".jpeg",".jpg",".png",".tif",".tiff",".webp",".gif",".svg",".pptx",".potx",".bmp",".emf",".wmf"}:
+                    warnings.append({"file":name,"issue":"unsupported_material","detail":"No available reader for this declared format."})
+                continue  # handled independently by the native image/deck readers
+            if len(rel.parts)==1 and rel.name.lower() in SKIP_NAMES:
+                warnings.append({"file":name,"issue":"declared_material_missing","detail":"Reserved workflow file is not a source."})
+                continue
+            filename=str(Path(input_dir)/rel)
+            if filename not in paths:
+                paths.append(filename)
+    for path in paths:
         try:
             src = _load_one(path, len(sources) + 1, warnings, verbatim_csv, pdf_tables)
         except (OSError, ValueError, csv.Error, FileDataError, BadZipFile, XMLSyntaxError) as exc:
@@ -62,6 +83,7 @@ def load(input_dir: str, quiet: bool = True, verbatim_csv: bool = False, pdf_tab
             log("material parse failed: %s (%s)" % (path, exc), quiet)
             continue
         if src:
+            src["path"]=os.path.relpath(path,input_dir).replace(os.sep,"/")
             sources.append(src)
             tables.extend(src.pop("_tables", []))
     if not sources:

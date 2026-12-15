@@ -16,12 +16,12 @@ def _number(value):
     return int(value) if value.isdecimal() else _DIGITS.index(value)
 
 
-def resolve(folder, constraints, mode, brief):
+def resolve(folder, constraints, mode, brief, excluded=()):
     key = "source_deck" if mode == "edit" else "template"
     allowed = {".pptx"} if mode == "edit" else {".pptx", ".potx"}
     if mode == "template":
         decks = [p.name for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in allowed
-                 and not p.name.startswith("~$")]
+                 and p.name not in excluded and not p.name.startswith("~$")]
         if len(decks) == 2:
             for field, pattern in (("source_deck", r"原稿|初稿|starting|original|source[_ -]?deck"),
                                    ("template", r"模板|template|\.potx$")):
@@ -41,7 +41,7 @@ def resolve(folder, constraints, mode, brief):
             raise InputIssue("constraint_conflict", "原稿与目标模板必须是不同文件。")
     if not constraints.get(key):
         files = sorted(p.name for p in Path(folder).iterdir() if p.is_file()
-                       and p.suffix.lower() in allowed and not p.name.startswith("~$")
+                       and p.suffix.lower() in allowed and p.name not in excluded and not p.name.startswith("~$")
                        and (mode != "template" or p.name != constraints.get("source_deck")))
         named = [f for f in files if f in brief]
         if len(named) == 1:
@@ -285,6 +285,8 @@ def template_plan(candidates, constraints, brief, classify, heading=None):
         role, item = pool.pop(idx)
         zh, en, cue = _LABELS[role]
         sentence = item["claim"]
+        if role=="context" and not re.search(r"问题|是否|能否|[?？]|\b(?:whether|asked|question)\b",sentence+" "+brief,re.I):
+            zh,en,cue="研究背景","Study background","研究覆盖了哪些对象和范围？"
         label = zh if re.search(r"[\u3400-\u9fff]", sentence) else en
         labels[label] = labels.get(label, 0) + 1
         if labels[label] > 1:
@@ -465,7 +467,9 @@ def migrate(source, materials, constraints, work_dir):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(image.blob)
                 alt = shape._element.xpath("./p:nvPicPr/p:cNvPr/@descr")
-                selected.append(dict(sha256=digest, shape_id=shape.shape_id, name=shape.name,
+                transforms=shape._element.xpath("./p:spPr/a:xfrm")
+                flips={key:bool(transforms and transforms[0].get(key,"0").lower() in ("1","true")) for key in ("flipH","flipV")}
+                selected.append(dict(sha256=digest, shape_id=shape.shape_id, name=shape.name, flips=flips,
                                      alt=alt[0] if alt else "", width=width, height=height, src=str(target.resolve())))
             except (KeyError, ValueError, AttributeError, OSError):
                 warn("unreadable_picture", shape=shape.name)
@@ -512,7 +516,9 @@ def verify_transfer(native, spec, report):
             for image in row["pictures"]:
                 placed = slots.get(image["shape_id"], {})
                 pic = pictures.get(placed.get("shape_id"))
-                good = bool(pic is not None and hashlib.sha256(pic.image.blob).hexdigest()==image["sha256"]
+                transforms=pic._element.xpath("./p:spPr/a:xfrm") if pic is not None else []
+                observed={key:bool(transforms and transforms[0].get(key,"0").lower() in ("1","true")) for key in ("flipH","flipV")}
+                good = bool(pic is not None and observed==image.get("flips",{"flipH":False,"flipV":False}) and hashlib.sha256(pic.image.blob).hexdigest()==image["sha256"]
                             and not any([pic.crop_left,pic.crop_right,pic.crop_top,pic.crop_bottom])
                             and pic.height and abs((pic.width/pic.height)/(image["width"]/image["height"])-1)<.0005
                             and (not pic.is_placeholder or pic.placeholder_format.idx==placed["idx"]))

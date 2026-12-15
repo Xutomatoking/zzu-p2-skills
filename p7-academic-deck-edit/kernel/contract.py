@@ -10,6 +10,7 @@ from . import evidence
 CORE_FIELDS = frozenset(("case_id","status","reason","reason_code","artifacts","sources",
                          "uncertainty","change_log","qa","export_checks","_contract_report"))
 ALIASES = {
+    "data_mapping":"data_mapping", "数据映射表":"data_mapping",
     "editable_source":"editable", "editable":"editable", "editable_file":"editable",
     "可编辑源文件":"editable","可编辑演示文件":"presentation","editable_presentation":"presentation",
     "exports":"export_files", "导出件":"export_files",
@@ -64,7 +65,12 @@ def plan(fields: list[str]) -> list[dict]:
 
 def delivery_value(handler, artifacts, checks, sources, changes, field=None):
     if handler=="editable":
-        return artifacts.get("editable")
+        path=artifacts.get("editable")
+        key=re.sub(r"[\s-]+","_",(field or "").strip().lower())
+        fmt=re.fullmatch(r"editable_(pptx?|svg|pdf|eps|xlsx|docx|ai|od[pg]|png|tiff?)",key)
+        if fmt and not (isinstance(path,str) and path.lower().endswith("."+fmt[1])):
+            return None
+        return path
     if handler=="export_files" and field=="导出件":
         return {"files":artifacts.get("exports",[]),"checks":checks}
     if handler=="export_files":
@@ -165,8 +171,16 @@ def build(case: dict, cim: dict, scene: dict | None, artifacts: dict, export_che
         except (KeyError,ValueError,TypeError,AttributeError,IndexError) as exc:
             value={"status":"unresolved","detail":str(exc)}
             valid=False
+        if h=="editable" and not value:
+            value={"status":"unresolved","field":field,"available":artifacts.get("editable")}
+            valid=False
+        if h=="slides" and re.fullmatch(r"slide[ _-]+count",field.strip(),re.I):
+            value=(qa.get("deck") or {}).get("slides")
+            valid=type(value) is int and value>0
         if h!="core":
-            if value in (None,"",[],{}):
+            if value in (None,"",[],{}) and h not in ("uncertainty",):
+                if h in ("panels","notes","claims","slides","outline","data_mapping","sources","editable","slide_evidence"):
+                    valid=False
                 value={"items":[],"note":"no items produced for this field",
                        "see":"uncertainty and change_log in this result"}
                 report.setdefault("explicit_empty",[]).append(field)
@@ -283,10 +297,12 @@ def _h_slides(ctx) -> dict:
 
 def _h_summary(ctx) -> str:
     c = ctx["cim"]
-    return ("%d entities, %d directed relations, %d numeric values; every element is anchored to "
-            "the source material and re-sliced by the checker."
-            % (len(c.get("entities", [])), len(c.get("relations", [])),
-               len(c.get("numerics", []))))
+    n=len(c.get("entities",[]))
+    edges=c.get("relations",[])
+    verified=sum(r.get("confidence")=="verified" for r in edges)
+    if ctx.get("qa",{}).get("deck"):
+        return "%s slides. Check per-slide evidence and uncertainty." % ctx["qa"]["deck"].get("slides","?")
+    return "%d entities, %d relations (%d verified), %d numeric values." % (n,len(edges),verified,len(c.get("numerics",[])))
 
 
 def _h_sources(ctx) -> list:
