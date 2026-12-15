@@ -9,6 +9,8 @@ description: Turn a source paper or figure legend into an editable relationship 
 
 **入口文件** [`p1-scientific-schematic/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p1-scientific-schematic/SKILL.md)
 
+普通 SVG 文字修订中，若数字和单位分在不同 tspan，请给出完整标签的修改前后文本，或精确指定数字片段。只在能唯一定位单处变更时修订。按 edit_log.json 的 label_before、label_after 与 label_readback 检查符号、数字及单位，并与 PDF 核对。多段同时改变时回到源数据或原稿重建。
+
 先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
 
 同名材料按输入目录下的相对路径核对。交付前对照来源表检查每个部件的名称和连接关系。修订已有 SVG 时，核对修改前后的图元 ID、位置和证据，保留其余部件。

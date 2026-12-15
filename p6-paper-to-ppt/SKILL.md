@@ -9,6 +9,8 @@ description: Turn a research paper into a claim-per-slide academic deck (PPTX + 
 
 **入口文件** [`p6-paper-to-ppt/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p6-paper-to-ppt/SKILL.md)
 
+选择母版时，按输入目录解析带 ./ 或 .\ 前缀的路径。文件名含空格时用引号包住整个路径。先核对实际选中的相对路径，再从导出的 PPTX、PDF 各抽查一页，与指定文件比较页面尺寸和内容。
+
 工单指定母版时，先核对 constraints.template 及母版上的机构标志。报告完成后，逐页对照导出的 PDF 和原始图表。 同名文件请给出相对路径。指定文件缺失或工单与配置冲突时，先补齐或更正，禁止用其他文件替代。
 
 先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。

@@ -163,8 +163,11 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     typ = profile["type"]
     x0, y0, x1, y1 = rect
     band_left = x0
-    if lay.get("zone_gutter"):
-        x0 += max((engine.width(z["label"], typ["zone_label"]) for z in cim["zones"]),
+    visible_zones = {e.get("zone", "unspecified") for e in entities}
+    plain_band = profile.get("id") == "p3" and visible_zones == {"unspecified"} and all(
+        z.get("label") in ("Unspecified","未注明","unspecified") for z in cim["zones"] if z["id"]=="unspecified")
+    if lay.get("zone_gutter") and not plain_band:
+        x0 += max((engine.width(z["label"], typ["zone_label"]) for z in cim["zones"] if z["id"] in visible_zones),
                   default=0) + 5
     gap_x = float(lay.get("gap_x", 10)) * size_scale
     gap_y = float(lay.get("gap_y", 7)) * size_scale
@@ -291,7 +294,29 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         if best:
             _, by_rank, col_w, band_h, total_w, total_h = best
 
+    # Portrait diagrams can keep a simple path in reading order without folding.
+    stack = False
+    if plain_band and avail_h > avail_w and len(nodes)>2 and len(relations)==len(nodes)-1:
+        successors = {r["src"]:r["dst"] for r in relations}
+        starts = set(nodes)-set(successors.values())
+        path = []
+        current = next(iter(starts)) if len(starts)==1 else None
+        while current in nodes and current not in path:
+            path.append(current)
+            current = successors.get(current)
+        if len(path)==len(nodes) and current is None:
+            widths, heights, width, height = measure({0:path})
+            if width <= avail_w and height <= avail_h:
+                stack = True
+                by_rank = {0:path}
+                rank = {node:i for i,node in enumerate(path)}
+                col_w, band_h, total_w, total_h = widths, heights, width, height
     base_height = total_h
+    if plain_band and len(zones_present)==1 and avail_h > total_h:
+        gaps = len(row_heights(by_rank, zones_present[0])) - 1
+        if gaps > 0:
+            gap_y += min((avail_h-total_h)*.45/gaps, max(0,32-gap_y))
+            col_w, band_h, total_w, total_h = measure(by_rank)
     # Reuse spare height after folding dense ranks, keeping arrowheads away
     # from the horizontal tracks that cross between compartment bands.
     if profile.get("id") == "p1" and zones_present and total_h < avail_h:
@@ -306,7 +331,7 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         band_pad += min((avail_h-total_h)/len(zones_present), max(0,34-band_pad))
         col_w, band_h, total_w, total_h = measure(by_rank)
     ranks = sorted(by_rank)
-    gutter = 0
+    gutter = (avail_w-total_w)/2 if stack else 0
     if profile.get("id") == "p3" and len(relations) >= len(entities):
         gutter = min(26, max(0, (avail_w-total_w)/2))
     if profile.get("id")=="p3" and len(ranks)==2 and total_w<avail_w and len(entities)<=6:
@@ -329,7 +354,7 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     for z in zones_present:
         h = band_h[z]
         bands.append({"id": "band_%s" % z, "zone": z,
-                      "label": "" if single_band else _zone_label(cim, z),
+                      "label": "" if single_band or plain_band else _zone_label(cim, z),
                       "x": round(band_left - 2, 2), "y": round(y_band, 2),
                       "w": round(usable_w + 4 - band_left, 2),
                       "h": round(h, 2)})

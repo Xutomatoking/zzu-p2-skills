@@ -9,6 +9,8 @@ description: 按实验记录、设备表或原 SVG 生成与修订实验装置�
 
 **入口文件** [`p4-apparatus-route/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p4-apparatus-route/SKILL.md)
 
+普通 SVG 文字修订中，若数字和单位分在不同 tspan，请给出完整标签的修改前后文本，或精确指定数字片段。只在能唯一定位单处变更时修订。按 edit_log.json 的 label_before、label_after 与 label_readback 检查符号、数字及单位，并与 PDF 核对。多段同时改变时回到源数据或原稿重建。
+
 先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
 
 同一设备多次出现时按原始步骤编号和 device_id 区分。检查入口、出口、分支、回路与箭头方向，再复核每个步骤的数值和单位。修订模式也需检查完整材料清单。

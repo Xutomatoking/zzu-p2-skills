@@ -240,7 +240,7 @@ def add_chart(slide, clone, item):
     clone.find(".//"+qn("c:chart")).set(qn("r:id"),slide.part.relate_to(part, RT.CHART))
 
 
-def renumber_references(prs, originals):
+def renumber_references(prs, originals, locked_notes=()):
     """Opt-in. Rewrite explicit slide navigation only, in original page coordinates."""
     from .pptxout import native_text_frames
     by_pos = {n: s.slide_id for n, s in enumerate(originals, 1)}
@@ -249,7 +249,7 @@ def renumber_references(prs, originals):
     pattern = re.compile(r"(?P<cue>参见|详见|见|先看|再看|对照|返回|回到|跳至|转到|跳到|本稿|本报告|本演示|和|、|与)\s*第\s*(?P<num>\d+)\s*页")
     for slide in prs.slides:
         frames = list(native_text_frames(slide.shapes))
-        if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+        if slide.slide_id not in locked_notes and slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
             frames.append(("speaker_notes",None,slide.notes_slide.notes_text_frame))
         for name,cell,frame in frames:
             for line, p in enumerate(frame.paragraphs,1):

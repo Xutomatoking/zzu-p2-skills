@@ -1402,11 +1402,13 @@ def _named_presentations(root, case, constraints, mode):
     for hit in re.finditer(directive,brief,re.I):
         if re.search(r"(?:禁止|不要|勿|不用|避免|忽略|无需|do not|don't|avoid)\s*$",brief[:hit.start()],re.I):
             continue
-        path=(hit["quoted"] or hit["simple"]).removeprefix("./")
+        raw=hit["quoted"] or hit["simple"]
+        path=raw.removeprefix("./")
         if any(re.match(re.escape(name)+r"(?![A-Za-z0-9_/-])",brief[hit.start("simple"):],re.I)
                for name in files) and hit["simple"]:
             continue
-        candidates=[f for f in files if f.casefold()==path.casefold() or Path(f).name.casefold()==path.casefold()]
+        candidates=[f for f in files if f.casefold()==path.casefold() or
+                    (not raw.startswith("./") and Path(f).name.casefold()==path.casefold())]
         if len(candidates)>1:
             raise InputIssue("constraint_conflict","存在同名演示文稿，请写出相对路径。",candidates=candidates)
         if not candidates:
@@ -1419,7 +1421,9 @@ def _named_presentations(root, case, constraints, mode):
         if "/" in name and sum(Path(f).name.casefold()==Path(name).name.casefold() for f in files)==1:
             aliases.append(Path(name).name)
         for alias in aliases:
-            for m in re.finditer(r"(?<![A-Za-z0-9_./-])"+re.escape(alias)+r"(?![A-Za-z0-9_/-])",brief,re.I):
+            # Match ./ only on the exact relative path, never a basename shortcut.
+            prefix=r"(?:\./)?" if alias==name else ""
+            for m in re.finditer(r"(?<![A-Za-z0-9_./-])"+prefix+re.escape(alias)+r"(?![A-Za-z0-9_/-])",brief,re.I):
                 left=brief[max(0,m.start()-50):m.start()].rstrip(" \t:：\x60\"'“‘《")
                 right=brief[m.end():m.end()+34].lstrip(" \t\x60\"'”’》")
                 if re.search(r"(?:不要使用|不用|不要用|禁止使用|勿用|忽略|无需|do not use|ignore|avoid|instead of)$",left,re.I):
@@ -1757,7 +1761,11 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                 slide["claim"] = title = quote
                 issue = issue or InputIssue("missing_input:evidence", "所给标题未能从引文核实，已使用可定位原句。",
                                             slide=slide["no"])
-            slide["notes"] = _speaker_notes(slide)
+            if migration:
+                # Source narration belongs to the original author. Keep citations in the evidence file.
+                slide["preserve_notes"] = True
+            else:
+                slide["notes"] = _speaker_notes(slide)
             body = [line for line in slide.get("bullets", []) if line and line != title]
             if block:
                 slide["unsupported_bullets"] = [line for line in body if line not in block[1]["text"]]
@@ -2027,7 +2035,7 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                 checks["png"]["source"] = "deck.pdf"
             checks["pdf"]["checks"]["text_extractable"] = pdf_info["text_chars"] > 0
             checks["pptx"]["checks"]["has_text_shapes"] = all(s["texts"] for s in reopened["slides"])
-            if mode == "edit" and not any(s["notes"] for s in slides):
+            if (mode == "edit" or migration) and not any(s["notes"] for s in slides):
                 del checks["pptx"]["checks"]["has_notes"]
             if mode in ("edit", "template") and native_render and native_render.get("fidelity") == "native":
                 if mode == "template":
@@ -2441,6 +2449,9 @@ def _notes_md(slides, label_sources=False) -> str:
     for i, s in enumerate(slides, 1):
         lines.append("## Slide %d — %s" % (i, (s.get("claim") or "")))
         lines.append("")
+        if s.get("preserve_notes"):
+            lines.extend([s.get("notes") or "", ""])
+            continue
         lines.append(s.get("notes") or "_no notes_")
         quote = (s.get("evidence") or {}).get("quote")
         if quote:

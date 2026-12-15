@@ -11,6 +11,7 @@ reason, because a crash scores zero while an honest partial can still be reviewe
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from .reliability import InputIssue, explain, load_case, material_issue, require_material
@@ -724,6 +725,15 @@ def _write_figure_outputs(out_dir, work_dir, result, scene, materials, cim, font
 def _caption_md(cim, scene, qa):
     units = qa["measurement_units"]
     caption = ["# " + scene["meta"]["title"], ""]
+    if qa.get("comparison_issues"):
+        names = {e["id"]: e["label"] for e in cim["entities"]}
+        zh = any(re.search(r"[一-龥]", e["label"]) for e in cim["entities"] if e["kind"]=="question")
+        caption = ["# 比较结论待核" if zh else "# Comparison under review", ""]
+        for issue in qa["comparison_issues"]:
+            for ref in issue.get("source_conditions",[]):
+                caption.append("- %s · %s [%s, %s–%s)" % (names[ref["entity"]], ref["quote"],
+                               ref["locator"], ref["char_start"], ref["char_end"]))
+        caption.append("")
     labels = {}
     if binding := qa.get("data_binding"):
         groups = list(dict.fromkeys(mark["group"] for mark in binding["marks"]))

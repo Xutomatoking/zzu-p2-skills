@@ -171,7 +171,9 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
         if (profile.get("id")!="p3" or not pending or cim.get("entities") or cim.get("relations")
                 or any(item.get("layer")!="title" for item in scene["items"])):
             return scene
-        first=pending[0]
+        first=next((x for x in pending if x.get("heading")),None)
+        if not first:
+            return scene
         header,entry=first["heading"],first["source"]
         if not all(ev_mod.verify(e,materials)["ok"] for e in (header,entry)):
             return scene
@@ -320,7 +322,7 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
             issue = InputIssue("semantic_incomplete","别名或关系方向冲突。已隔离争议项，请核对原文及对应条件。")
     if not issue and materials.get("scoped_lists") and "cim" in sc["failed"]:
         group_count=len(materials["scoped_lists"])
-        issue=InputIssue("semantic_incomplete",f"有 {group_count} 组原文带有限定语，未作为确定连线。请对照 caption.md 和 qa.missing_lines 复核分组标题与引文。")
+        issue=InputIssue("semantic_incomplete",f"有 {group_count} 组原文含限定语或分栏归属不明，未作为确定连线。请对照 caption.md 和 qa.missing_lines 复核分组标题与引文。")
     if not qa_report.get("plan_view",{}).get("ok",True):
         issue = InputIssue("constraint_conflict","俯视图坐标、占位重叠或标注需复核，详见 qa.plan_view。")
     if qa_report.get("unknown_downstream"):
@@ -764,6 +766,12 @@ def _caption_md(cim, scene, qa):
     caption = ["# " + scene["meta"]["title"], ""]
     pending=[item for item in qa.get("missing_lines",[]) if item.get("reason")=="qualified_list"]
     zh=scene["meta"].get("caption_language")=="zh"
+    unmarked=[item["source"] for item in qa.get("missing_lines",[]) if item.get("reason")=="unmarked_continuation"]
+    if unmarked:
+        caption.extend(["## "+("续栏归属未确认" if zh else "Column continuation unclear"),""])
+        for rec in unmarked:
+            caption.append(f'- {rec["locator"]} · {rec["quote"]}')
+        caption.append("")
     if pending:
         rejected=[]
         qualified=[]

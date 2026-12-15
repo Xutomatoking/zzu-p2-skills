@@ -9,6 +9,8 @@ description: 在需要按听众、演讲时长和页数预算安排学术汇报�
 
 **入口文件** [`p8-academic-outline/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p8-academic-outline/SKILL.md)
 
+选择学院母版时，按输入目录解析带 ./ 或 .\ 前缀的路径。文件名含空格时用引号包住整个路径。先核对实际选中的相对路径，再从导出的 PPTX、PDF 各抽查一页，与指定文件比较页面尺寸和内容。
+
 按工单的 constraints.template 或模板文件名核对实际母版，再检查首张幻灯片和讲稿中的主张、数据区间和观众信息。 同名文件请给出相对路径。指定文件缺失或工单与配置冲突时，先补齐或更正，禁止用其他文件替代。
 
 先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。

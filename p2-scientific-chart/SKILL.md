@@ -9,6 +9,8 @@ description: 从科研 CSV、TSV、XLSX 或 JSON 观测与汇总表制作分组�
 
 **入口文件** [`p2-scientific-chart/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p2-scientific-chart/SKILL.md)
 
+普通 SVG 文字修订中，若数字和单位分在不同 tspan，请给出完整标签的修改前后文本，或精确指定数字片段。只在能唯一定位单处变更时修订。按 edit_log.json 的 label_before、label_after 与 label_readback 检查符号、数字及单位，并与 PDF 核对。多段同时改变时回到源数据或原稿重建。
+
 先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
 
 若表名相同，先核对子目录和工作表，再核对列名、单位与行号。遇到组别与系列组合重复，先确认是独立观测还是已经汇总的两张表。没有依据时不要合并或删除记录。
@@ -109,6 +111,8 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --work /app/work --
 ```
 
 文字校订可引用可搜索的 PDF。例如证据项 `{"file":"inspection.pdf","page":2,"quote":"Probe T2 read 24.8 °C."}` 表示第二页的唯一引文。页码从 1 开始，原句须落在一个文本块内，空白按单空格处理。用 `edit_log.json` 里的文件哈希、页码、块序号和字符范围核对原件。扫描页或重复引文需补证。父文字只有一条独立的 `tspan` 链时可按父 ID 修改，多个片段需精确指向目标。
+
+修改分组柱形图读数时，校准表每条记录占一个物理行。引文应完整包含目标列的数值，优先引用整行。若提供 column、从 1 起算的 column_number、category 或 series，须与实际单元格及图例一致。查看 edit_log.json 的 source_cell.char_start 和 char_end，在原行按左闭右开范围截取。读数校订不能夹带单位、空白或其他字段。检查柱、标签和所在分组的显式绑定，原图另有绑定数值时先核对其同步方式。
 
 计划的每个改动必须有明确来源，文本材料给出从 1 开始的行号和该行原文。优先用唯一 `id`，也可用 `data-el`、唯一 `text` 或属性集合 `match`。旧值和新值保留字符串精度，文字字段是 `#text`。以下为**数值校订示例**，假设校准表表头为 `station,First,Last,unit`，一行中 First 经勘误为 12.040。
 

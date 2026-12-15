@@ -247,6 +247,13 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                 "Question, method and result need source records.",
                                 typ["note"], anchor="middle", layer="note"))
 
+    if lay_cfg.get("grammar") == "three_act":
+        from .sequence import comparison_issues
+        cim = {**cim, "entities":[{k:v for k,v in e.items() if k!="_review"} for e in cim["entities"]]}
+        issues = comparison_issues(cim,materials)
+        chinese = any(re.search(r"[一-龥]", e["label"]) for e in cim["entities"] if e["kind"]=="question")
+        if issues:
+            title = "比较结论待核" if chinese else "Comparison under review"
     # ---- title
     cursor_y = margin
     if lay_cfg.get("title", True) and title:
@@ -265,15 +272,26 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     numeric_roles = {}
     duration_conflict = False
     if lay_cfg.get("grammar") == "three_act":
-        from .sequence import abstract_note_supported, visible_abstract_quantities, comparison_issues
+        from .sequence import abstract_note_supported, visible_abstract_quantities
         reasons = {"conflicting_readings":"Conflicting readings", "comparison_tied": "Equal readings at the extreme",
                    "comparison_context_mismatch": "Comparison blocked by condition or time mismatch",
                    "comparison_wrong_arm": "Comparison blocked by wrong group",
                    "comparison_contradicts_readings": "Comparison conflicts with readings"}
-        conflicts = {issue["item"]: reasons.get(issue["reason"], "Comparison needs review")
-                     for issue in comparison_issues(cim, materials)}
+        names = {e["id"]: e["label"] for e in cim["entities"]}
+        conflicts = {}
+        review_lines = {}
+        for issue in issues:
+            reason = reasons.get(issue["reason"], "Comparison needs review")
+            pair = issue.get("source_conditions", [])
+            if len(pair)==2:
+                prefix = "条件不同，暂不比较" if chinese else "Conditions differ"
+                detail = " / ".join(names[n["entity"]] + " " + n["quote"] for n in pair)
+                reason = prefix
+                if len(detail)<=42:
+                    review_lines[issue["item"]] = [prefix]+[names[n["entity"]]+" "+n["quote"] for n in pair]
+            conflicts[issue["item"]] = reason
         if conflicts:
-            cim = {**cim, "entities": [dict(e, label=conflicts[e["id"]]) if e["id"] in conflicts
+            cim = {**cim, "entities": [dict(e, label=conflicts[e["id"]],_review=review_lines.get(e["id"])) if e["id"] in conflicts
                                        else e for e in cim["entities"]]}
         verified = [n for n in cim.get("abstract_notes", []) if abstract_note_supported(n, cim, materials)]
         cim = {**cim, "abstract_notes": verified, "numerics": visible_abstract_quantities(cim, materials)}
@@ -286,12 +304,13 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             len(dur_vals) > 1 or (reasons["comparison_context_mismatch"] in conflicts.values() and len(durations) == 1))
         conditions = [n for n in verified if n["kind"] == "condition"]
     if conditions:
+        heading = "共同条件" if chinese else "Shared conditions"
         size = max(6.0, float(typ["note"]))
         leading = engine.line_height(size)
         baseline = cursor_y + engine.ascent(size)
-        items.append(_text_item("conditions_heading", margin, baseline, "Shared conditions", size,
+        items.append(_text_item("conditions_heading", margin, baseline, heading, size,
                                 fill=MUTED, weight="bold", layer="note"))
-        x = margin + engine.width("Shared conditions", size, "bold") + 8
+        x = margin + engine.width(heading, size, "bold") + 8
         for i, note in enumerate(conditions):
             # Each phrase has an independent provenance pointer; wrap whole
             # phrases to the next row before splitting an unusually long label.
@@ -436,6 +455,8 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                     edge["label"] = "delivery"
             _schematic_edge_labels(rep, engine, float(typ["note"]))
         for ed in rep["edges"]:
+            if grammar=="three_act" and any(r["id"]==ed["cim"] and r["dst"] in conflicts for r in cim["relations"]):
+                ed=dict(ed,dash=[3,2])
             items.extend(_edge_items(ed, profile, rep["nodes"]))
             provenance[ed["id"]] = ed["cim"]
         if grammar == "three_act":
@@ -443,7 +464,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             if methods:
                 first = min(methods,key=lambda n:n["y"])
                 items.append(_text_item("method_heading", first["x"]+first["w"]/2, first["y"]-3,
-                                        "B  Method", 6, fill=colors["method"], weight="bold",
+                                        "B  方法" if chinese else "B  Method", 6, fill=colors["method"], weight="bold",
                                         anchor="middle", layer="node_label"))
         for nd in rep["nodes"]:
             color = colors.get(nd["kind"], "#888888")
@@ -461,8 +482,14 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             block_h = lh * len(lines)
             top = nd["box"][1] + (nd["h"] - block_h) / 2
             if "heading" in nd:
+                heading = nd["heading"]
+                if grammar == "three_act":
+                    if conflict_node:
+                        heading = heading[:1] + ("  待核" if chinese else "  Review")
+                    elif chinese:
+                        heading = {"question":"A  问题","method":"B  方法","result":"C  结果","conclusion":"D  结论"}.get(nd["kind"],heading)
                 items.append(_text_item(nd["id"] + "_heading", nd["x"] + nd["w"] / 2,
-                                        nd["y"] + 12, nd["heading"], min(9,typ["note"]), fill=node_stroke,
+                                        nd["y"] + 12, heading, min(9,typ["note"]), fill=node_stroke,
                                         weight="bold", anchor="middle", cim=nd["cim"],
                                         layer="node_label"))
                 top += 7

@@ -30,6 +30,67 @@ def canonical(tree):
     return etree.tostring(tree, method="c14n", with_comments=True)
 
 
+
+def _text_run(root, node):
+    """Text around one leaf, including mixed-content text nodes and tails."""
+    parts = root.xpath(".//text()")
+    matches = [i for i,part in enumerate(parts) if part.is_text and part.getparent() is node]
+    if len(matches)!=1:
+        raise ValueError("Unresolved text run")
+    i, = matches
+    return "".join(parts[:i]), "".join(parts[i+1:])
+
+
+def _one_run(root, edit):
+    old, new = edit["before"], edit["after"]
+    if not isinstance(new,str) or "".join(root.itertext())!=old:
+        raise ValueError("Mixed text requires the complete original or a precise tspan")
+    candidates = []
+    for leaf in root.iterdescendants("{http://www.w3.org/2000/svg}tspan"):
+        if len(leaf) or not (leaf.text or "").strip():
+            continue
+        left,right = _text_run(root,leaf)
+        if new.startswith(left) and new.endswith(right) and len(new)>len(left)+len(right):
+            candidates.append(leaf)
+    if len(candidates)!=1:
+        raise ValueError("Expected one unambiguous changed text run")
+    return candidates[0]
+
+
+def _resolve_run(edit,node):
+    if edit["field"]!="#text" or etree.QName(node).localname!="tspan":
+        return edit,node
+    root=next((a for a in node.iterancestors() if etree.QName(a).localname=="text"),None)
+    if root is None:
+        return edit,node
+    if not node.text:
+        raise ValueError("Empty text run")
+    left,right = _text_run(root,node)
+    if not (left+right).strip():
+        return edit,node
+    old,new=edit["before"],edit["after"]
+    if not isinstance(new,str):
+        raise ValueError("Supply a replacement text run")
+    if old!=node.text:
+        if old!=left+node.text+right or not (new.startswith(left) and new.endswith(right)):
+            raise ValueError("Stale or ambiguous parent text")
+        new=new[len(left):len(new)-len(right)]
+        edit=dict(edit,before=node.text,after=new)
+    whole=left+new+right
+    if not new.strip():
+        raise ValueError("Cannot clear a text run")
+    if any(ch.isdigit() for ch in whole+left+node.text+right) or old!=node.text:
+        edit=dict(edit,_reading=(left+node.text+right,whole))
+    return edit,node
+
+
+def _proof_text(edit):
+    if "_reading" in edit:
+        before,after=edit["_reading"]
+        return dict(edit,before=before,after=after)
+    return edit
+
+
 def element(tree, edit):
     selectors = [key for key in ("id", "data-el", "text", "match") if key in edit]
     if len(selectors) != 1:
@@ -55,7 +116,7 @@ def element(tree, edit):
             if (len(node)!=1 or not isinstance(node[0].tag,str) or
                     etree.QName(node[0]).localname!="tspan" or
                     (node.text or "").strip() or (node[0].tail or "").strip()):
-                raise ValueError("Mixed or multiple text runs: select the precise tspan")
+                return _one_run(node,edit)
             node = node[0]
     return node
 
@@ -656,7 +717,13 @@ def revise(args, case):
     # All selectors identify the supplied original. Resolve them before edits
     # so swapping two labels or renaming an ID does not retarget a later edit.
     selected = [(edit, element(tree, edit)) for edit in plan["edits"]]
-    bindings = [reading_owner(n, e, evidence.get(e.get("evidence"),{}), args.plan.parent)
+    selected = [_resolve_run({k:v for k,v in e.items() if k not in {"_reading","label_before","label_after","label_readback","reading_owner"}},n) for e,n in selected]
+    for e,n in selected:
+        if "_reading" in e:
+            root=next(a for a in n.iterancestors() if etree.QName(a).localname=="text")
+            if sum(1 for m,t in selected if m["field"]=="#text" and root in t.iterancestors())!=1:
+                raise ValueError("Use one changed run per numeric label")
+    bindings = [reading_owner(n, _proof_text(e), evidence.get(e.get("evidence"),{}), args.plan.parent)
                 if e.get("evidence") in evidence else None for e,n in selected]
     for (edit, node),binding in zip(selected,bindings):
         field = edit["field"]
@@ -667,12 +734,15 @@ def revise(args, case):
             raise ValueError("Before and after must be strings or null")
         if (node.text if field == "#text" else node.get(field)) != old or old == new:
             raise ValueError(f"Stale or ineffective edit: {edit}")
-        check = verify_replacement(edit, evidence[edit["evidence"]])
+        check = verify_replacement(_proof_text(edit), evidence[edit["evidence"]])
         assign(node, field, new)
         touched.add((node, field))
         changes.append((node, field, old))
         mapped.append(dict(edit, element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
                            verification=check))
+        if "_reading" in mapped[-1]:
+            full_before,full_after=mapped[-1].pop("_reading")
+            mapped[-1].update(label_before=full_before,label_after=full_after)
         if binding:
             mapped[-1]["reading_owner"] = binding
     for (edit,node),row in zip(selected,mapped):
@@ -687,7 +757,7 @@ def revise(args, case):
     for edit,node in selected:
         if edit["field"] != "#text" or etree.QName(node).localname not in {"text","tspan"}:
             continue
-        locked = (node,"x") in touched or plan.get("lock_positions", False) or node.get("x") is None
+        locked = "_reading" in edit or (node,"x") in touched or plan.get("lock_positions", False) or node.get("x") is None
         position = None
         if tree.xpath("//*[@transform]"):
             try:
@@ -723,6 +793,11 @@ def revise(args, case):
             raise ValueError("Serialized SVG does not match requested replacement")
         row["serialized_index"]=index
         row["readback"]=got
+        if "label_after" in row:
+            root=next(a for a in copy.iterancestors() if etree.QName(a).localname=="text")
+            row["label_readback"]="".join(root.itertext())
+            if row["label_readback"]!=row["label_after"]:
+                raise ValueError("Serialized label differs from verified evidence")
         assign(copy,field,old)
     if canonical(saved)!=before:
         raise ValueError("Serialized SVG differs beyond declared edits")
@@ -747,8 +822,8 @@ def revise(args, case):
                 import pymupdf
                 with pymupdf.open(stage / "figure.pdf") as pdf:
                     rendered = "".join(pdf[0].get_text().split())
-                checks["missing_replacements"] = [e["after"] for e in mapped if e["field"] == "#text"
-                                                  and "".join(e["after"].split()) not in rendered]
+                targets=[e.get("label_after",e["after"]) for e in mapped if e["field"]=="#text"]
+                checks["missing_replacements"]=[v for v in targets if "".join(v.split()) not in rendered]
             exports = ["figure.pdf", "figure.png", "figure.tiff"]
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             checks = {"error": str(exc), "renderer_failed": True}

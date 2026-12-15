@@ -1268,7 +1268,11 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
                 row["skipped"].append({"idx": slot.placeholder_format.idx, "name": slot.name,
                                        "reason": "no_matching_content"})
         _restore_scientific_runs(slide,spec,row)
-        write_notes(slide, spec["notes"], spec)
+        if spec.get("preserve_notes"):
+            if spec["notes"]:
+                write_notes(slide, spec["notes"], {})
+        else:
+            write_notes(slide, spec["notes"], spec)
         report["slides"].append(row)
     from .native_frames import restore_navigation
     restore_navigation(prs,slides,report)

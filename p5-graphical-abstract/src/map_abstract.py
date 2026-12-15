@@ -35,8 +35,13 @@ def convert(plan, blocks):
                            "value": str(entry["value"]), "unit": entry["unit"], "source": citation(entry)})
     notes = []
     for entry in plan.get("conditions", []):
-        notes.append({"id": f"C{len(notes) + 1}", "kind": "condition", "label": entry["label"],
-                      "source": citation(entry)})
+        condition=dict(id=f"C{len(notes)+1}",kind="condition",label=entry["label"],source=citation(entry))
+        if "subject" in entry:
+            target=labels.get(entry["subject"])
+            if not any(e["id"]==target and e["kind"]=="method" for e in entities):
+                raise ValueError("条件所属分支必须对应已登记的方法标签")
+            condition.update(kind="row_condition",entity=target)
+        notes.append(condition)
     scope = plan.get("result_scope")
     if scope:
         results = [e["id"] for e in entities if e["kind"] == "result"]

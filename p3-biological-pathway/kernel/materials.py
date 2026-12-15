@@ -192,6 +192,151 @@ def _inline_statistics(raw, details):
     return [r for i,r in enumerate(result) if i not in removed]
 
 
+def _continued_list_rows(lines, previous, page, width):
+    """Use an explicit continuation and both inherited column origins."""
+    from .cim import _list_entry, _LIST_TITLE, _title_text
+    if not previous or not lines:
+        return None
+    markers=[a for a in lines if re.fullmatch(
+        r"(?i)[(（]?\s*(?:(?:lists?|links?)\s+continued|continued|cont[.]|续表|续页|续上页|接上页|续)\s*[)）]?",a["text"])]
+    if not markers:
+        # Without a continuation cue, geometric alignment alone cannot
+        # carry forward the previous page's decisions.
+        if (len(lines)<2 or not all(_list_entry(a["text"]) for a in lines)
+                or not all(any(abs(a["bbox"][0]-x)<=18 for a in lines) for x in previous["origins"])):
+            return None
+        for a in lines:
+            a.update(review_columns_from=previous["group"])
+        return lines
+    content=[a for a in lines if a not in markers]
+    if not content or any(_LIST_TITLE.fullmatch(_title_text(a["text"])) for a in content):
+        return None
+    if max(m["bbox"][3] for m in markers)>min(a["bbox"][1] for a in content):
+        return None
+    cols=[[],[]]
+    for a in content:
+        x,_,r,_=a["bbox"]
+        possible=[i for i,origin in enumerate(previous["origins"]) if abs(origin-x)<=18]
+        if (len(possible)!=1 or not _list_entry(a["text"]) or
+                (possible[0]==0 and r>previous["origins"][1]-10)):
+            break
+        cols[possible[0]].append(a)
+    if (abs(previous["width"]-width)>2 or not all(cols) or
+            sum(map(len,cols))!=len(content)):
+        # Never let the last column's title silently govern an uncertain next page.
+        marker=markers[0]
+        marker.update(kind="heading",heading_level=1,heading_source="uncertain_continuation")
+        for m in markers[1:]:
+            m["kind"]="page_marker"
+        return [*markers,*content]
+    for m in markers:
+        m["kind"]="page_marker"
+    result=list(markers)
+    for i,c in enumerate(cols,1):
+        for a in sorted(c,key=lambda v:v["bbox"][1]):
+            a.update(column=i,column_group=previous["group"],continued_from=page-1)
+            result.append(a)
+    return result
+
+
+def _number_blocks(rows,source_id,page):
+    for i,a in enumerate(rows,1):
+        parts=[a["source_line"],*a.get("continuations",[])]
+        a.update(idx=i,locator=f"{source_id}:p{page}#para{i:02d}",source_blocks=parts,block_ids=parts[:])
+    return rows
+
+
+def _paired_lists(details, width, page, source_id, height=0, previous=None):
+    """Read two independently titled lists down each column, even in row-major PDFs."""
+    from .cim import _LIST_TITLE, _title_text, _list_entry, _QUALIFIER
+    lines=[]
+    for block in details:
+        if block.get("type")!=0:
+            continue
+        for j,line in enumerate(block.get("lines",[]),1):
+            spans=line.get("spans",[])
+            text=_clean_text("".join(sp.get("text","") for sp in spans))
+            if not text:
+                continue
+            if line.get("dir",(1,0))[0]<.999:
+                return None
+            x,y,r,b=line["bbox"]
+            lines.append(dict(text=text,bbox=[round(v,2) for v in (x,y,r,b)],page=page,
+                             font_size=round(max(sp["size"] for sp in spans),2),
+                             source_line=f"{source_id}:p{page}#b{block['number']+1:02d}.l{j}",
+                             kind="para"))
+    # Retain page numbering for provenance but exclude it from list membership.
+    numbers=[a for a in lines if height and (a["bbox"][1]>.88*height or a["bbox"][3]<.09*height)
+             and re.fullmatch(r"(?i)(?:page\s*)?\d{1,4}(?:\s*(?:of|/)\s*\d{1,4})?|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?",a["text"])]
+    for a in numbers:
+        a["kind"]="page_marker"
+    lines=[a for a in lines if a.get("kind")!="page_marker"]
+    continued=_continued_list_rows(lines,previous,page,width)
+    if continued:
+        return _number_blocks(continued+numbers,source_id,page)
+    titles=[a for a in lines if _LIST_TITLE.fullmatch(_title_text(a["text"]))]
+    # A page title may itself mention lists. Only headings on the same
+    # horizontal band with a visible gutter can establish a pair.
+    if not 2<=len(titles)<=12:
+        return None
+    pairs=[]
+    for left in titles:
+        x,y,r,b=left["bbox"]
+        for right in titles:
+            u,v,z,w=right["bbox"]
+            if u-x>=width*.25 and u-r>=12 and abs(y-v)<=max(b-y,w-v):
+                pairs.append((left,right))
+    if len(pairs)!=1:
+        return None
+    left,right=pairs[0]
+    x,y,r,b=left["bbox"]
+    u,v,z,w=right["bbox"]
+    preamble=[]
+    columns=[[left],[right]]
+    for a in lines:
+        if a is left or a is right:
+            continue
+        l,top,end,bottom=a["bbox"]
+        if bottom<min(y,v):
+            preamble.append(a)
+            continue
+        # Do not split mixed layouts, overlapping rows or full-width paragraphs.
+        if end<=u-10 and l>=x-25 and top>=b-1:
+            columns[0].append(a)
+        elif l>=u-10 and top>=w-1:
+            columns[1].append(a)
+        else:
+            return None
+    if any(len(c)<2 for c in columns):
+        return None
+    ordered=sorted(preamble,key=lambda a:a["bbox"][1])
+    for a in preamble:
+        if a["font_size"]>=max(left["font_size"],right["font_size"]) and (
+                _LIST_TITLE.fullmatch(_title_text(a["text"])) or
+                (_QUALIFIER.search(a["text"]) and not re.search(r"[.!?。！？]$",a["text"]))):
+            a.update(kind="heading",heading_level=1,heading_source="page_title")
+    for col,items in enumerate(columns,1):
+        items[0].update(kind="heading",heading_level=2,heading_source="column_title")
+        for a in sorted(items,key=lambda a:a["bbox"][1]):
+            a.update(column=col,column_group=page)
+            previous=ordered[-1] if ordered else None
+            if (previous and previous.get("column")==col and previous["kind"]=="para" and
+                not _list_entry(previous["text"]) and not _list_entry(a["text"]) and
+                not re.search(r"[.!?。！？]$",previous["text"]) and
+                abs(a["font_size"]-previous["font_size"])<.8 and
+                -2<=a["bbox"][1]-previous["bbox"][3]<1.2*a["font_size"] and
+                abs(a["bbox"][0]-previous["bbox"][0])<=2*a["font_size"] and
+                (_list_entry(previous["text"]+" "+a["text"]) or
+                 re.fullmatch(r"[\w-]+\s+connects to\s+[\w-]+\.?",previous["text"]+" "+a["text"]))):
+                previous["text"]+=" "+a["text"]
+                previous.setdefault("continuations",[]).append(a["source_line"])
+                l,t,r,b=previous["bbox"]
+                previous["bbox"]=[min(l,a["bbox"][0]),t,max(r,a["bbox"][2]),a["bbox"][3]]
+            else:
+                ordered.append(a)
+    return _number_blocks(ordered+numbers,source_id,page)
+
+
 def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True) -> dict:
     import pymupdf as fitz
     doc = fitz.open(path)
@@ -205,12 +350,14 @@ def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True
                                    % (read_pages, total_pages, MAX_PAGES)})
     meta = {"page_count": total_pages, "pages_read": read_pages,
             "title": (doc.metadata or {}).get("title") or ""}
+    previous_lists=None
     for pno in range(read_pages):
         page = doc[pno]
         pblocks = []
         raw = page.get_text("blocks")
         # font size per block for heading detection
         sizes = {}
+        details = []
         try:
             details=page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
             raw = _inline_statistics(raw, details)
@@ -258,11 +405,24 @@ def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True
             pass
         pages.append({"page": pno + 1, "block_count": len(pblocks),
                       "image_count": img_count, "chars": sum(len(b["text"]) for b in pblocks)})
-        _mark_headings(pblocks)
-        blocks.extend(_merge_paragraphs(pblocks, pno + 1, source_id, warnings))
+        paired = _paired_lists(details, page.rect.width, pno+1, source_id,page.rect.height,previous_lists)
+        if paired and any(b.get("heading_source")=="column_title" for b in paired):
+            previous_lists=dict(group=pno+1,width=page.rect.width,
+                origins=[b["bbox"][0] for b in paired if b.get("heading_source")=="column_title"])
+        elif not paired or not any(b.get("continued_from") for b in paired):
+            previous_lists=None
+        if paired:
+            pages[-1].update(reading_order="independent_columns" if previous_lists else "review_continuation",
+                             block_count=len(paired))
+            blocks.extend(paired)
+        else:
+            _mark_headings(pblocks)
+            blocks.extend(_merge_paragraphs(pblocks, pno + 1, source_id, warnings))
     if blocks and blocks[0].get("font_size"):
         med = _median([b["font_size"] for b in blocks if b["font_size"] > 0] or [0])
         for b in blocks:
+            if b.get("kind")=="page_marker":
+                continue
             if b["font_size"] and med and b["font_size"] >= med * 1.25 and len(b["text"]) < 160:
                 b["kind"] = "heading"
             elif re.match(r"^(Fig(ure)?\.?\s*\d|Table\s*\d|图\s*\d|表\s*\d)", b["text"]):
@@ -282,7 +442,7 @@ def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True
         ranks.setdefault((page_number, " ".join(title.split())),set()).add(level)
     for key, levels in ranks.items():
         matches = index.get(key, [])
-        if len(levels)==1 and len(matches)==1 and 0<len(key[1])<=160:
+        if len(levels)==1 and len(matches)==1 and not matches[0].get("column_group") and matches[0].get("kind")!="page_marker" and 0<len(key[1])<=160:
             matches[0].update(kind="heading", heading_level=next(iter(levels)), heading_source="pdf_outline")
     if not toc:
         # Only use relative sizes when repeated section headings frame smaller
@@ -291,7 +451,7 @@ def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True
                   and re.search(r"[.。!?！？]$",b["text"]) and b["kind"]!="caption"]
         if len(bodies)>=2:
             size=_median(bodies)
-            titles=[b for b in blocks if b.get("font_size",0)>=1.24*size and
+            titles=[b for b in blocks if b.get("kind")!="page_marker" and not b.get("heading_level") and not b.get("column") and b.get("font_size",0)>=1.24*size and
                     b["kind"]!="caption" and 2<len(b["text"])<=80 and
                     re.fullmatch(r"[^\d\W][\w /-]*[:：]?",b["text"])]
             levels=sorted({b["font_size"] for b in titles},reverse=True)

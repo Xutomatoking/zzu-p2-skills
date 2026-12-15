@@ -9,6 +9,10 @@ description: 为图形摘要、graphical abstract 或研究亮点图绘制问题
 
 **入口文件** [`p5-graphical-abstract/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p5-graphical-abstract/SKILL.md)
 
+多组比较先按组对照原句。若结果卡显示待核，请在 result.json 的 qa.comparison_issues 中找到 source_conditions，按 locator、char_start 和 char_end 回读原句，核对 failed_pair 指出的比较次序。仅有一侧写明条件、句式不平行或条件分散在多段时，逐组补齐有出处的 conditions[].subject。保留原始读数，缺少依据时不要给出排名。
+
+普通 SVG 文字修订中，若数字和单位分在不同 tspan，请给出完整标签的修改前后文本，或精确指定数字片段。只在能唯一定位单处变更时修订。按 edit_log.json 的 label_before、label_after 与 label_readback 检查符号、数字及单位，并与 PDF 核对。多段同时改变时回到源数据或原稿重建。
+
 先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
 
 先按相对路径区分摘要原文和数据表，再核对摘要图里的每项结论、统计单位和引文。若同名表的步骤重复，先查明版本和各自用途，避免将重复材料当成独立结果。
@@ -58,7 +62,7 @@ CSV、TSV 或 XLSX 使用 `act, label, predecessors` 三列。幕取 question、
 
 数值填写 `quantities[].value`、`unit` 和对应 `label`。该数值和单位需在对应标签所在分句中逐字连续出现，允许数值与单位之间有空白。每个数值图元都关联其引用。检查 `qa.prose_evidence.issues` 并结合正文复核否定、样本条件和推论范围。段落共现本身不能证明因果关系。
 
-将对两条分支共同生效的实验条件写为 `conditions[]`，用可重切的短语及段落定位符展示于主图。保留结果标签本身的限定条件，或另填 `result_scope`，从同一引文中标出结果和范围。两类文字都会进入图元溯源表。
+分支特有条件在 conditions 条目中加 subject，值为方法节点的完整标签。分别登记各组条件，即使两组条件文字相同也要核对原文归属。条件不同或只给一组时，先核对工单是否允许比较。短引文按原段落的完整分句检查。两个英文读数后出现平行的时间、地点或测量条件短语时，检查 qa.comparison_issues 中的 source_conditions，按位置核对原句。此检查只覆盖部分句式，不能替代逐组登记。将对两条分支共同生效的实验条件写为 `conditions[]`，用可重切的短语及段落定位符展示于主图。保留结果标签本身的限定条件，或另填 `result_scope`，从同一引文中标出结果和范围。两类文字都会进入图元溯源表。
 
 比较句含多个分支时，为每个读数选取指明对应对象的分句，保留原始正负号和单位。仅与另一分支共现或归属有歧义的数值会记入自检并从主图隐藏。
 

@@ -617,11 +617,16 @@ def _replace_picture(slide, edit, asset_dir):
             "after_sha256": hashlib.sha256(part.blob).hexdigest()}
 
 
-def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, review=None):
+def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, review=None, locked_notes=()):
     prs = _read_presentation(source)
     originals = list(prs.slides)
     by_id = {s.slide_id: s for s in originals}
     before = {sid: slide_hash(s) for sid, s in by_id.items()}
+    def note_digest(page):
+        if not page.has_notes_slide:
+            return None
+        return hashlib.sha256(etree.tostring(page.notes_slide._element,method="c14n")).hexdigest()
+    original_notes={sid:note_digest(by_id[sid]) for sid in locked_notes}
     touched = set()
     pictures = []
     rejected, applied, points, diffs, axes = [], [], [], [], []
@@ -629,6 +634,9 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
         raise InputIssue("missing_input:edits", "编辑现有幻灯片需要编辑指令。")
     for edit in edits:
         op = edit["op"]
+        if edit.get("slide_id") in locked_notes and (op=="write_notes" or edit.get("target")=="notes"):
+            rejected.append({"edit":edit,"reason":"protected_speaker_notes"})
+            continue
         if review is not None:
             reason = review.check(edit)
             if reason:
@@ -709,7 +717,7 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
     references = []
     if any(e.get("update_references") is True and e["op"]=="reorder" for e in edits):
         from .native_frames import renumber_references
-        references = renumber_references(prs, originals)
+        references = renumber_references(prs, originals, locked_notes)
         touched.update(r["slide_id"] for r in references)
     expected = {sid: slide_hash(s) for sid, s in by_id.items()}
     if rejected and not applied and isinstance(source, (str, Path)):
@@ -727,9 +735,13 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
     for pos, slide in enumerate(saved.slides, 1):
         sid = slide.slide_id
         after = slide_hash(slide)
+        if sid in original_notes and note_digest(slide)!=original_notes[sid]:
+            raise ValueError(f"protected notes changed on original slide {sid}")
         rows.append({"slide_id": sid, "before_position": list(by_id).index(sid) + 1,
                      "after_position": pos, "before": before[sid], "after": after,
                      "targeted": sid in touched, "unchanged": before[sid] == after,
+                     "notes_protected":sid in original_notes,
+                     "protected_notes_sha256":original_notes.get(sid),
                      "composition": compositions.get(sid, "original")})
         if after != expected[sid] or (sid not in touched and after != before[sid]):
             raise ValueError(f"unexpected structural change on slide {sid}")

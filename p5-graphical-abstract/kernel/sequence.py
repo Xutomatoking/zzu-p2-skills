@@ -627,6 +627,8 @@ def _check_ordered_claim(model, claim, arms, observations, parsed):
             return failure("comparison_wrong_arm",i)
         a,b=left[0],right[0]
         seen.add(a)
+        if pair:=_condition_pair(model,a,b):
+            return [dict(failure("comparison_context_mismatch",i)[0],source_conditions=pair)]
         if context(a)!=context(b) or any(v and v!=ref for v,ref in zip(context(claim["id"]),context(a))):
             return failure("comparison_context_mismatch",i)
         if any(len(readings.get(k,()))!=1 for k in (a,b)):
@@ -663,6 +665,71 @@ def comparison_issues(model, materials=None):
     return issues
 
 
+def _parallel_conditions(measured,arms,materials):
+    """Keep unique evidence per arm. Only compare arms named by each claim."""
+    labels="|".join(re.escape(a["label"]) for a in arms)
+    boundary=(r"[。！？；;!?]|\.(?!\d)|\b(?:but|while|whereas)\b|而|"
+              r"[,，]\s*(?=(?:"+labels+r")\s*在)")
+    blocks=evidence.block_index(materials)
+    matched={}
+    for arm in arms:
+        rows=[n for n in measured if n["entity"]==arm["id"]]
+        if len(rows)!=1:
+            continue
+        q=rows[0]
+        src=q["source"]
+        block=blocks[src["locator"]][1]["text"]
+        start=src.get("char_start")
+        if start is None:
+            start=block.find(src["quote"])
+        stop=start+len(src["quote"])
+        label=r"(?<![A-Za-z0-9])"+re.escape(arm["label"])+r"(?![A-Za-z0-9])"
+        reading=(r"(?<![A-Za-z0-9_.,+−-])"+re.escape(str(q["value"]))+r"\s*"+re.escape(q["unit"])
+                 +r"(?![A-Za-z0-9²³⁰¹⁴-⁹⁺⁻]|[ \t]*[/／⁄∕·⋅*^])")
+        hits=[]
+        for m in re.finditer(reading,block,re.I):
+            if m.start()<start or m.end()>stop:
+                continue
+            prefix=re.split(boundary,block[:m.start()],flags=re.I)[-1]
+            subject=re.search(label,prefix,re.I)
+            if not subject:
+                continue
+            tail=re.split(r"[。；;!?，,]|\.(?!\d)|\b(?:but|while|whereas|and)\b",block[m.end():],1,flags=re.I)[0]
+            marker=re.fullmatch(r"\s+(on|under|at|in|after|with)\s+(.{1,70}?)\s*",tail,re.I)
+            if marker:
+                kind=marker[1].lower()
+                phrase=marker[0].strip()
+                offset=m.end()+tail.index(phrase)
+            else:
+                # 甲组在白板上测得… / 在15分钟后，甲组测得…
+                phrase_rx=r"在[^，,。；;！？]{1,32}?(?:条件下|环境下|上|下|中|内|后|时)"
+                after=re.match(r"\s*("+phrase_rx+r")(?=\s*(?:[,，]|测|记录|读数|照度|为|$))",prefix[subject.end():])
+                before=re.fullmatch(r"\s*("+phrase_rx+r")\s*[,，]?\s*",prefix[:subject.start()])
+                if bool(after)==bool(before):
+                    continue
+                phrase=(after or before)[1]
+                offset=m.start()-len(prefix)+(subject.end()+after.start(1) if after else before.start(1))
+                kind="在"+phrase[-1]
+            hits.append((kind,dict(entity=arm["id"],locator=src["locator"],quote=phrase,
+                                  char_start=offset,char_end=offset+len(phrase))))
+        if len(hits)==1:
+            matched[arm["id"]]=hits[0]
+    return matched
+
+
+def _condition_pair(model,a,b):
+    matched=model.get("source_conditions",{})
+    if a not in matched or b not in matched or matched[a][0]!=matched[b][0]:
+        return []
+    pair=[matched[k][1] for k in (a,b)]
+    def normalize(value):
+        value=" ".join(value.casefold().split())
+        value=re.sub(r"^(\w+) (?:the|a|an) ",r"\1 ",value)
+        return re.sub(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?",lambda m:format(Decimal(m[0]).normalize(),"f"),value)
+    x,y=[normalize(n["quote"]) for n in pair]
+    return pair if x!=y else []
+
+
 def _check_result(model, materials=None):
     """Check explicit directional claims and extrema without guessing a comparison arm."""
     arms = [e for e in model["entities"] if e["kind"] == "method"]
@@ -686,7 +753,14 @@ def _check_result(model, materials=None):
         if conflicts:
             return conflicts+[dict(item=e["id"],reason="comparison_multiple_readings",claim=e["label"],
                                    source=e["source"],readings=measured) for e in results]
-        model = dict(model,numerics=quantities,abstract_notes=[])
+        contexts = [n for n in model.get("abstract_notes",[]) if n.get("kind") in {"row_condition","condition"}]
+        if any(not abstract_note_supported(n,model,materials) for n in contexts):
+            return [dict(item=e["id"],reason="comparison_context_mismatch",claim=e["label"],
+                         source=e["source"],readings=measured) for e in results]
+        # Different input order does not change the set of conditions.
+        unique = {(n["entity"],n["label"].strip().casefold()): n for n in contexts if n["kind"]=="row_condition"}
+        model = dict(model,numerics=quantities,abstract_notes=[dict(unique[k],label=k[1]) for k in sorted(unique)],
+                     source_conditions=_parallel_conditions(measured,arms,materials))
     if len(results)==1 and (parsed:=_ordered_claim(results[0]["label"])):
         return _check_ordered_claim(model,results[0],arms,
             [n for n in model["numerics"] if n.get("role")=="reading"],parsed)
@@ -712,6 +786,9 @@ def _check_result(model, materials=None):
                 reason = "comparison_unresolved"
             elif len(named)!=1:
                 reason = "comparison_wrong_arm"
+            elif any((pair:=_condition_pair(model,named[0],arm["id"])) for arm in arms):
+                return [dict(item=claim["id"],reason="comparison_context_mismatch",claim=label,
+                             source=claim["source"],readings=list(readings.values()),source_conditions=pair)]
             elif any(scope_of(i)!=scope_of(named[0]) for i in ids) or any(
                     v and v!=ref for v,ref in zip(scope_of(claim["id"]),scope_of(named[0]))):
                 reason = "comparison_context_mismatch"
@@ -832,6 +909,10 @@ def _check_result(model, materials=None):
         b = candidates[0] if len(candidates) == 1 else None
         if b is None:
             reason = "comparison_wrong_arm" if target and not candidates else "comparison_unresolved"
+        elif pair:=_condition_pair(model,a,b):
+            return [dict(item=result["id"],reason="comparison_context_mismatch",claim=result["label"],
+                         source=result["source"],readings=list(readings.values()),
+                         source_conditions=pair)]
         elif context(a) != context(b) or any(v and v != ref for v,ref in zip(scope,context(a))):
             reason = "comparison_context_mismatch"
         elif a in readings and b in readings:
@@ -1057,12 +1138,61 @@ def _prose_quantity(number, labels, materials):
     return False
 
 
+def _condition_subjects(note,model,materials):
+    """Do not advertise a branch-specific condition as a shared one."""
+    if not _quoted_labels([note["label"]],note.get("source"),materials):
+        return False
+    arms = {e["id"]:e["label"] for e in model["entities"] if e["kind"]=="method"}
+    def pattern(label):
+        return r"(?<![A-Za-z0-9])"+re.escape(label)+r"(?![A-Za-z0-9])"
+    attribute=pattern(note["label"])
+    anchor=note["source"]
+    block=evidence.block_index(materials)[anchor["locator"]][1]["text"]
+    quote=anchor["quote"]
+    start=anchor.get("char_start")
+    if start is None:
+        start=block.find(quote)
+    if start<0 or block[start:start+len(quote)]!=quote:
+        return False
+    end=start+len(quote)
+    # Re-read surrounding clauses even if the plan quotes only the condition.
+    # Do not split decimal points, e.g. 1.5 mm.
+    boundaries=r"[。！？；;!?]|\.(?!\d)|\b(?:while|whereas|but)\b|而"
+    breaks=[(m.start(),m.end()) for m in re.finditer(boundaries,block,re.I)]
+    hits=[]
+    lo=0
+    for hi,nxt in [*breaks,(len(block),len(block))]:
+        clause=block[lo:hi]
+        offset=lo
+        lo=nxt
+        if offset>=end or hi<=start:
+            continue
+        for match in re.finditer(attribute,clause,re.I):
+            if offset+match.start()<start or offset+match.end()>end:
+                continue
+            if re.search(r"(?:\b(?:not|no|without|excluding)\s+(?:a\s+|the\s+)?|并非|未使用|不含|没有)\s*$",
+                         clause[:match.start()],re.I):
+                return False
+            mentions=[(key,m) for key,label in arms.items() for m in re.finditer(pattern(label),clause,re.I)]
+            names={key for key,m in mentions}
+            if len(names)>1 and (re.search(r"\brespectively\b|分别",clause,re.I) or (
+                    any(m.start()>=match.end() for _,m in mentions) and
+                    any(m.end()<=match.start() for _,m in mentions))):
+                return False
+            hits.append(names)
+    if note["kind"]=="row_condition":
+        return note.get("entity") in arms and {note["entity"]} in hits
+    return bool(hits) and all(not names or names==set(arms) for names in hits)
+
+
 def abstract_note_supported(note, model, materials):
     labels = [note.get("label")]
     if not isinstance(labels[0], str) or not labels[0].strip() or len(labels[0]) > 80:
         return False
     if note.get("kind") in {"row_condition","row_scope","row_procedure"} and not _prose_material(materials):
         return evidence.verify(note.get("source"), materials)["ok"]
+    if note.get("kind") in {"condition","row_condition"} and _prose_material(materials):
+        return _condition_subjects(note,model,materials)
     if note.get("kind") == "scope":
         labels.append(next((e["label"] for e in model["entities"]
                             if e["kind"] == "result" and note.get("entity") == e["id"]), None))
@@ -1425,6 +1555,13 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                             min_pt=typ["min_pt"]) for e in group]
         measures = {}
         for entity, plan in zip(group, plans):
+            review = entity.get("_review")
+            if review and review[0]==entity["label"]:
+                parts = [line for t in review for line in engine.wrap(t,plan["size"],width-12)]
+                widest = max(engine.width(t,plan["size"]) for t in parts)
+                height = len(parts)*engine.line_height(plan["size"],1.28)
+                if widest<=width-12 and height<=y1-y0:
+                    plan.update(lines=parts,width=widest,height=height)
             lines = []
             for item_id, text in quantities.get(entity["id"], []):
                 note = max(typ["note"], 6)

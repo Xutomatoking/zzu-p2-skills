@@ -327,6 +327,11 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     if tier_legend and legend_h:
         legend_h += 12
     foot_h = 11.0 if lay_cfg.get("footnote", True) else 0.0
+    graph_key = []
+    if profile["id"] == "p3" and legend_h and tier_legend:
+        graph_key, legend_h = _graph_key(legend_kinds, colors, profile, cim["relations"],
+                                         engine, margin, w, h-margin, zh)
+        foot_h = 0.
     bottom_reserved = legend_h + foot_h + 2
 
     panels_area = (margin - 2, cursor_y + 2, w - margin + 2, h - margin - bottom_reserved)
@@ -344,6 +349,9 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         left, top, right, bottom = panels_area
         if grammar == "three_act" and not any(g.get("label") for g in groups):
             left -= 12  # no panel letter gutter on a single abstract
+        if profile.get("id") == "p3" and not any(g.get("label") for g in groups):
+            left -= 8
+            right -= 4
         probe = (left + 12, top, right, top + 600)
         needs = []
         for group in groups:
@@ -483,7 +491,9 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
 
 
     # ---- legend (horizontal, bottom)
-    if legend_h:
+    if graph_key:
+        items.extend(graph_key)
+    elif legend_h:
         items.extend(_legend_items(legend_kinds, colors, profile, margin,
                                    h - margin - foot_h - legend_h + 2, w - 2 * margin, engine))
         if tier_legend:
@@ -500,26 +510,6 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                 items.extend([_line_item("lg_dash", x, y-2, x+13, y-2, dash=[3, 2], layer="legend"),
                               _text_item("lg_inferred", x+16, y, inferred_label,
                                          size, layer="legend")])
-            if profile["id"]=="p3":
-                x=max(o["x"]+engine.width(o["s"],o["size"]) for o in items
-                      if o.get("layer")=="legend" and o.get("t")=="text")+18
-                zh_labels={"activates":"激活","inhibits":"抑制","binds":"结合","modifies":"修饰","interacts":"相互作用"}
-                for typ_key,caption,head in (("activates","Activation","arrow"),("inhibits","Inhibition","bar"),
-                    ("binds","Binding","dot"),("modifies","Modification","open"),
-                    ("interacts","Interaction","none")):
-                    if not any(r["type"]==typ_key and r.get("confidence")=="verified" for r in cim["relations"]):
-                        continue
-                    if zh: caption=zh_labels.get(typ_key,caption)
-                    span=engine.width(caption,size)+37
-                    if x+span>w-margin:
-                        continue
-                    seg=_edge_items(dict(id="lg_"+typ_key,cim=None,head=head,pts=[[x,y-2.5],[x+19,y-2.5]]),profile)
-                    for symbol in seg:
-                        symbol["layer"]="legend"
-                        symbol["id"]+="_sample"
-                    items.extend(seg)
-                    items.append(_text_item("lg_"+typ_key+"_key",x+23,y,caption,size,layer="legend"))
-                    x+=span
     if foot_h:
         foot = lay_cfg.get("caption") or _footnote(cim, profile, materials)
         if profile["id"] == "p3":
@@ -642,6 +632,76 @@ def _kind_colors(cim: dict, profile: dict) -> dict:
     order = profile.get("layout", {}).get("kind_order", [])
     kinds.sort(key=lambda k: (order.index(k) if k in order else 99, str(k)))
     return {k: palette[i % len(palette)] for i, k in enumerate(kinds)}
+
+
+def _graph_key(kinds, colors, profile, relations, engine, margin, w, bottom, zh):
+    """Measure the key before placing panels. Use the same glyphs as the drawing."""
+    width = w - 2 * margin
+    size = float(profile["type"]["note"])
+    leading = max(14., size + 6)
+    sample = 14 if w <= 170 else 16 if w <= 240 else 19
+    gap = 6 if w <= 170 else 10
+    if w <= 170:
+        size = max(float(profile["type"]["min_pt"]),size-.5)
+    labels = profile["layout"].get("kind_labels", {})
+    blocks = [(k, labels.get(k, str(k).replace("_", " ")), "box") for k in kinds]
+    lines = []
+    used = {r["type"] for r in relations if r.get("confidence") == "verified"}
+    if used:
+        lines.append(("verified", "原文有据" if zh else "In source", "solid"))
+    if any(r.get("confidence") == "inferred" for r in relations):
+        lines.append(("inferred", "关系未定 ?" if zh else "Undetermined relationship", "dash"))
+    for key, cn, en in (("activates","激活","Activation"),("inhibits","抑制","Inhibition"),
+                        ("binds","结合","Binding"),("modifies","修饰","Modification"),
+                        ("interacts","相互作用","Interaction"),("degrades","降解","Degradation"),
+                        ("translocates","转运","Transport"),("secretes","分泌","Secretion")):
+        if key in used:
+            lines.append((key, cn if zh else en, lay.ARROW[key]))
+    rows = []
+    for entries in (blocks, lines):
+        if not entries:
+            continue
+        inset = 10 if entries is blocks else sample + 4
+        # Pick the densest grid whose measured column widths fit, including CJK.
+        widths = [inset + engine.width(label, size) * 1.02 + .5 for _, label, _ in entries]
+        for cols in range(len(entries),0,-1):
+            colwidth = [max(widths[j::cols]) for j in range(cols)]
+            if sum(colwidth) + gap*(cols-1) <= width:
+                break
+        for i in range(0,len(entries),cols):
+            cells = []
+            for j,(key,label,shape) in enumerate(entries[i:i+cols]):
+                x = margin + sum(colwidth[:j]) + gap*j
+                plan = engine.fit(label, size, max(1,width-inset-1), 100, min_pt=size)
+                cells.append((key, plan["lines"], shape, x, inset))
+            rows.append((cells, max(len(c[1]) for c in cells)))
+    height = sum(n*leading for _,n in rows) + 3
+    y = bottom - height + leading - 3
+    items = []
+    for cells,n in rows:
+        for key, text, shape, x, inset in cells:
+            if shape == "box":
+                color = colors.get(key, "#888888")
+                items.append(_rect_item("lg_"+key,x,y-6,6,6,fill=tint(color,.16),stroke=color,
+                                        sw=float(profile["stroke"]["hair"]),r=1.2,layer="legend"))
+                name = "lgl_"+key
+            elif shape in ("solid","dash"):
+                items.append(_line_item("lg_"+shape,x,y-2.5,x+sample,y-2.5,
+                             sw=float(profile["stroke"]["flow"]),dash=[3,2] if shape=="dash" else None,layer="legend"))
+                name = "lg_"+key
+            else:
+                glyph = _edge_items(dict(id="lg_"+key,cim=None,head=shape,dash=lay.DASH.get(key),
+                                    pts=[[x,y-2.5],[x+sample,y-2.5]]),profile)
+                for item in glyph:
+                    item["layer"]="legend"
+                    item["id"]+="_sample"
+                items.extend(glyph)
+                name="lg_"+key+"_key"
+            for j,line in enumerate(text):
+                items.append(_text_item(name if not j else name+"_"+str(j),x+inset,y+j*leading,
+                                        line,size,layer="legend"))
+        y += n*leading
+    return items, height
 
 
 def _legend_items(kinds: list, colors: dict, profile: dict, x: float, y: float,

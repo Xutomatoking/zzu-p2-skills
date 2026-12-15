@@ -294,9 +294,20 @@ def _list_entry(text):
     return _GRAPH_LINE.fullmatch(text) or re.fullmatch(r"[A-Z][A-Za-z0-9_-]{0,29}\s*[\u4e00-\u9fff]{1,6}\s*[A-Z][A-Za-z0-9_-]{0,29}[。.]?",text)
 
 
+def _reading_order(blocks):
+    """Keep original page/offset locators while reading a continued column as one list."""
+    from itertools import groupby
+    for group,items in groupby((b for b in blocks if b.get("kind")!="page_marker"),
+                               key=lambda b:b.get("column_group")):
+        if group is None:
+            yield from items
+        else:
+            yield from sorted(items,key=lambda b:b["column"])
+
+
 def _section_blocks(source):
     """Split adjacent list sections while retaining the original locator and offsets."""
-    for original in source.get("blocks", []):
+    for original in _reading_order(source.get("blocks", [])):
         text=original["text"]
         if "\n" not in text:
             yield original
@@ -322,6 +333,17 @@ def _sentence_records(materials):
         depth=0
         for blk in _section_blocks(src):
             raw = blk["text"]
+            if blk.get("review_columns_from"):
+                headings=[_anchor(src,h,0,len(h["text"])) for h in src["blocks"]
+                          if h.get("heading_source")=="column_title" and
+                          h["page"]==blk["review_columns_from"]]
+                item=dict(reason="unmarked_continuation",candidate_headings=headings,
+                          source=_anchor(src,blk,0,len(raw)),
+                          detail="双栏位置与前页对应，但本页缺少续栏声明或独立标题。请核对归属。")
+                warnings=materials.setdefault("scoped_lists",[])
+                if item not in warnings:
+                    warnings.append(item)
+                continue
             if bibliography:
                 # Appendices following the references are still source material.
                 if not re.match(r"^(?:Appendix\s+[A-Z](?:[.:\s]|$)|[A-Z]\n[A-Z][a-z]+\s+[A-Z])", raw):
@@ -354,7 +376,7 @@ def _sentence_records(materials):
                 confirmed=_AFFIRMED.fullmatch(heading)
                 if peer or (confirmed and not (rank and depth and rank>depth)):
                     scope=None
-                if not scope and not confirmed and _QUALIFIER.search(heading):
+                if not scope and not confirmed and (_QUALIFIER.search(heading) or blk.get("heading_source")=="uncertain_continuation"):
                     depth=rank
                     scope=_anchor(src,blk,lines[0].start(),lines[0].end())
                 if len(lines)==1 and scope:

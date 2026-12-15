@@ -9,9 +9,13 @@ description: 在收到现有学术 PPTX 和逐页修改要求时使用。按原�
 
 **入口文件** [`p7-academic-deck-edit/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p7-academic-deck-edit/SKILL.md)
 
+选择原稿时，按输入目录解析带 ./ 或 .\ 前缀的路径。文件名含空格时用引号包住整个路径。先核对实际选中的相对路径，再从导出的 PPTX、PDF 各抽查一页，与指定文件比较页面尺寸和内容。移页后按原始页 ID 逐页核对受保护的讲者备注。
+
 先按工单中的原稿相对路径定位 constraints.source_deck。重排时以原始页 ID 对照修改清单，检查跨页跳转、原备注和嵌入工作簿。 同名文件请给出相对路径。指定文件缺失或工单与配置冲突时，先补齐或更正，禁止用其他文件替代。
 
 先读实际工单、材料和输出要求。按下文选择入口，先生成再复核。示例目录仅用于本地测试。
+
+工单明确要求保留全部讲者备注时，可在 constraints 中设 preserve_notes 为 true。仅保护部分页时，写明“禁止修改原第2页讲者备注”等原稿页码。移页仍可更新正文导航，受保护备注中的原页码保留。请查看 edit_log.json 各页的 notes_protected 和 protected_notes_sha256。与保护范围冲突的备注修改会登记为 protected_speaker_notes，其他有效操作仍可交付。
 
 新增或替换整页备注时，写明阿拉伯页码并使用成对引号。可写“第3页备注追加「请对照附表」，别动正文。”调序后需明确原页或新页，例如“第4页移到第1页，原第2页备注改为「见新第1页」。”写入会替换整段备注，追加会保留原文。结构化 write_notes 需给出 slide_id、target 为 notes、mode 为 append 或 replace、原文 before 和新文本 replacement。回读 edit_log.json 的 operations 与原页 ID。
 

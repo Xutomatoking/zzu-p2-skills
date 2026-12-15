@@ -415,6 +415,10 @@ def migrate(source, materials, constraints, work_dir):
                            slide_id=page.slide_id, original_title=title_shape.text if title_shape is not None else ""))
         note = page.notes_slide.notes_text_frame if page.has_notes_slide else None
         row["notes_from_source"] = bool(note and note.text)
+        row["source_notes_sha256"] = hashlib.sha256((note.text if note is not None else "").encode("utf8")).hexdigest()
+        if page.has_notes_slide and any(not sh.is_placeholder and sh.has_text_frame and sh.text.strip()
+                                        for sh in page.notes_slide.shapes):
+            warn("additional_notes_object",detail="备注页还有非占位文本框，未合并进讲者原文。")
         cover = title_shape is not None and title_shape.placeholder_format.type == PH.CENTER_TITLE
         measurements = {}
         for paragraph in body:
@@ -508,7 +512,11 @@ def verify_transfer(native, spec, report):
         expected = [original["claim"], *original["bullets"]]
         note = page.notes_slide.notes_text_frame if page.has_notes_slide else None
         checks = dict(text=all(any(line in value for value in frames) for line in expected),
-                      notes=bool(note and original["notes"] in note.text),
+                      notes=hashlib.sha256((note.text if note is not None else "").encode("utf8")).hexdigest()
+                            ==row["source_notes_sha256"],
+                      notes_no_extra_text=not page.has_notes_slide or not any(
+                           not sh.is_placeholder and sh.has_text_frame and sh.text.strip()
+                           for sh in page.notes_slide.shapes),
                       requested_layout=not layout["requested_layout"] or page.slide_layout.name == layout["requested_layout"])
         if row.get("pictures"):
             pictures = {s.shape_id:s for s in pptxout._pictures(page.shapes)}

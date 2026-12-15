@@ -1402,11 +1402,13 @@ def _named_presentations(root, case, constraints, mode):
     for hit in re.finditer(directive,brief,re.I):
         if re.search(r"(?:禁止|不要|勿|不用|避免|忽略|无需|do not|don't|avoid)\s*$",brief[:hit.start()],re.I):
             continue
-        path=(hit["quoted"] or hit["simple"]).removeprefix("./")
+        raw=hit["quoted"] or hit["simple"]
+        path=raw.removeprefix("./")
         if any(re.match(re.escape(name)+r"(?![A-Za-z0-9_/-])",brief[hit.start("simple"):],re.I)
                for name in files) and hit["simple"]:
             continue
-        candidates=[f for f in files if f.casefold()==path.casefold() or Path(f).name.casefold()==path.casefold()]
+        candidates=[f for f in files if f.casefold()==path.casefold() or
+                    (not raw.startswith("./") and Path(f).name.casefold()==path.casefold())]
         if len(candidates)>1:
             raise InputIssue("constraint_conflict","存在同名演示文稿，请写出相对路径。",candidates=candidates)
         if not candidates:
@@ -1419,7 +1421,9 @@ def _named_presentations(root, case, constraints, mode):
         if "/" in name and sum(Path(f).name.casefold()==Path(name).name.casefold() for f in files)==1:
             aliases.append(Path(name).name)
         for alias in aliases:
-            for m in re.finditer(r"(?<![A-Za-z0-9_./-])"+re.escape(alias)+r"(?![A-Za-z0-9_/-])",brief,re.I):
+            # Match ./ only on the exact relative path, never a basename shortcut.
+            prefix=r"(?:\./)?" if alias==name else ""
+            for m in re.finditer(r"(?<![A-Za-z0-9_./-])"+prefix+re.escape(alias)+r"(?![A-Za-z0-9_/-])",brief,re.I):
                 left=brief[max(0,m.start()-50):m.start()].rstrip(" \t:：\x60\"'“‘《")
                 right=brief[m.end():m.end()+34].lstrip(" \t\x60\"'”’》")
                 if re.search(r"(?:不要使用|不用|不要用|禁止使用|勿用|忽略|无需|do not use|ignore|avoid|instead of)$",left,re.I):
@@ -1668,6 +1672,7 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             else:
                 from package_src.p7.src.edit_review import Review
             edit_options["review"] = Review(materials)
+            edit_options["locked_notes"] = native_tasks.protected_notes(brief,case,pages)
         native, reports["edit_log"] = pptxout.edit_deck(source, pptx_path, edits, format_edits, input_dir,
                                                        **edit_options)
         reports["edit_log"]["source"] = os.path.basename(source)
@@ -1676,6 +1681,8 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             message = "缩写改变了原文的数字、单位、比较方向、否定、因果、语气或适用范围，已保留对应原文。"
             if profile.get("id") == "p7":
                 message = "编辑未通过原意、完整图号或数据类别核对，已保留对应内容。请核查 edit_log.rejected。"
+            if any(r.get("reason")=="protected_speaker_notes" for r in rejected):
+                message="工单要求保护讲者备注，已保留原文并拒绝冲突操作。请核对 edit_log.rejected。"
             issue = InputIssue("unsupported_edit", message, rejected=rejected)
         with io.BytesIO() as replay_file:
             _, replay = pptxout.edit_deck(source, replay_file, edits, format_edits, input_dir, **edit_options)

@@ -49,6 +49,11 @@ def read_bars(svg):
     def color(n):
         return n.get("fill","").strip().lower()
 
+    def declared(item,key,expected):
+        for node in (item,*item.iterancestors()):
+            if key in node.attrib:
+                require(node.get(key).strip()==expected,f"原稿 {key} 与可见分组、读数或图例不符")
+
     axes=layer("axes","axis")
     series=layer("legend","key")
     bars=layer("bars","columns")
@@ -68,10 +73,14 @@ def read_bars(svg):
     for swatch in swatches:
         rgb=color(swatch)
         require(rgb and rgb not in legend, "系列色缺失或重复")
-        candidates=sorted((x(t),val(t)) for t in items(series,"text")
-                          if x(t)>=x(swatch)+width(swatch) and y(swatch)-1<=y(t)<=y(swatch)+number(swatch.get("height","0"))+4)
-        require(candidates and candidates[0][1], "系列色块没有对应文字")
-        legend[rgb]=candidates[0][1]
+        candidates=sorted((t for t in items(series,"text")
+                          if x(t)>=x(swatch)+width(swatch) and y(swatch)-1<=y(t)<=y(swatch)+number(swatch.get("height","0"))+4),
+                          key=x)
+        require(candidates and val(candidates[0]), "系列色块没有对应文字")
+        require(len(candidates)==1 or x(candidates[0])<x(candidates[1]),"同一位置有多项图例")
+        legend[rgb]=val(candidates[0])
+        for item in (swatch,candidates[0]):
+            declared(item,"data-series",legend[rgb])
     require(legend and len(set(legend.values()))==len(legend), "无法区分图例")
     marks=items(bars,"rect")
     require(marks and all(width(t)>0 for t in marks),"没有可校核的柱形")
@@ -81,6 +90,9 @@ def read_bars(svg):
             "柱状图不是明确的零基线")
     categories=sorted((x(t),val(t)) for t in text if y(t)>baseline+5 and x(t)>max(x0 for _,x0,_ in ticks))
     require(categories and len(set(k for _,k in categories))==len(categories),"横轴类别不唯一")
+    for t in text:
+        if (x(t),val(t)) in categories:
+            declared(t,"data-category",val(t))
     label_nodes=items(bars,"text")
     used=set()
     pairs=set()
@@ -97,6 +109,10 @@ def read_bars(svg):
                 and re.fullmatch(r"[-+−]?\d+(?:\.\d+)?",val(t))]
         require(len(labels)==1 and labels[0] not in used, "柱形读数缺失、重复或位置不明确")
         label=labels[0]
+        for item in (bar,label):
+            declared(item,"data-series",legend[rgb])
+            declared(item,"data-category",group)
+            declared(item,"data-value",val(label))
         used.add(label)
         require((group,rgb) not in pairs,"类别和系列不能重复")
         pairs.add((group,rgb))
@@ -136,7 +152,10 @@ def tie_to_table(chart,folder,names):
     digest=sha256(raw).hexdigest()
     rows=csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline=""),strict=True,
                     delimiter="\t" if source.suffix.lower()==".tsv" else ",")
+    lines=raw.decode("utf-8-sig").splitlines()
     head=[h.strip() for h in next(rows,[])]
+    require(rows.line_num==1,"校准表需要单行表头")
+    previous_line=rows.line_num
     require(head and len(set(head))==len(head) and all(head),"表头缺失或重复")
     def column(keys):
         cols=[k for k,h in enumerate(head) if h.lower() in keys]
@@ -160,9 +179,28 @@ def tie_to_table(chart,folder,names):
     axis=chart["axis"].strip()
     for record in rows:
         line=rows.line_num
+        require(line==previous_line+1 and line<=len(lines),"每条校准记录应占一个物理行")
+        previous_line=line
         if not record:
             continue
         require(len(record)==len(head) and all(c.strip() for c in record),f"校准表第 {line} 行有缺项")
+        # Keep the actual character positions, including quoted group names,
+        # escaped double quotes and empty fields. Validate against csv.reader.
+        text=lines[line-1]
+        sep=rows.dialect.delimiter
+        pos=0
+        ranges=[]
+        for i,cell in enumerate(record):
+            quoted=text.startswith('"',pos)
+            encoded=('"'+cell.replace('"','""')+'"') if quoted else cell
+            require(text.startswith(encoded,pos),"校准表单元格编码或引号无法定位")
+            start=pos+int(quoted)+len(cell)-len(cell.lstrip())
+            ranges.append((start,start+len(cell.strip())))
+            pos+=len(encoded)
+            if i+1<len(record):
+                require(text.startswith(sep,pos),"校准表单元格分隔符不符")
+                pos+=1
+        require(pos==len(text),"校准表行存在无法定位的尾部字符")
         cells=[c.strip() for c in record]
         u=cells[unit]
         require(axis==u or axis.endswith(("("+u+")","（"+u+"）","["+u+"]")),
@@ -177,6 +215,7 @@ def tie_to_table(chart,folder,names):
             require(exact.is_finite(), "不能使用非有限读数")
             lookup[key]=(exact,dict(file=names[0],line=line,column=head[k],column_number=k+1,
                                     group_column=head[group],unit=u,raw=record[k],
+                                    char_start=ranges[k][0],char_end=ranges[k][1],
                                     sha256=digest,checked=True))
     for mark in chart["mapping"]:
         key=mark["category"],mark["series"]
@@ -221,18 +260,22 @@ def _proof_request(case,base,tables):
     src,planfile=paths
     plan=json.loads(planfile.read_text("utf-8-sig"))
     edits=plan.get("edits") or []
-    numeric=[e for e in edits if e.get("field")=="#text" and
-             all(isinstance(e.get(k),str) and re.fullmatch(r"[+−-]?\d+(?:\.\d+)?",e[k])
-                 for k in ("before","after"))]
-    if not numeric:
+    if not edits:
         return None
     tree=etree.parse(io.BytesIO(src.read_bytes()),etree.XMLParser(resolve_entities=False,no_network=True))
     chart_revision.validate_svg(tree)
-    selected=[chart_revision.element(tree,e) for e in numeric]
-    if not any(any(a.get("id","").lower() in ("bars","columns") for a in node.iterancestors())
-               for node in selected):
+    selected=[chart_revision.element(tree,e) for e in edits]
+    def in_bars(node):
+        return any(a.get("id","").lower() in ("bars","columns") for a in node.iterancestors())
+    if not any(in_bars(node) for node in selected):
         return None
-    require(len(numeric)==len(edits),"请将柱形读数校订与其他勘误分开复核。")
+    # Select by original layer, never by the proposed text. A unit, whitespace
+    # or an exponent cannot turn a numeric correction into a generic edit.
+    require(all(in_bars(node) and e.get("field")=="#text" and
+                all(isinstance(e.get(k),str) and re.fullmatch(r"[+−-]?\d+(?:\.\d+)?",e[k])
+                    for k in ("before","after")) for e,node in zip(edits,selected)),
+            "柱形读数请提供原稿与校准表的完整数值，其他勘误需分开核对。")
+    numeric=edits
     if not tables:
         inferred={(planfile.parent/plan["evidence"][e["evidence"]]["file"]).resolve() for e in numeric}
         if len(inferred)==1:
@@ -278,9 +321,12 @@ def _repair_bars(case,base,out,tables,request):
         mark=affected[index]
         require(not len(label) and label.text==edit["before"]!=edit["after"],"原稿读数与修订单不一致")
         ref=chart_revision.verify_evidence(plan["evidence"][edit["evidence"]],planfile.parent)
+        for record in (edit,ref):
+            for key,expected in (("category",mark["category"]),("series",mark["series"])):
+                require(key not in record or record[key]==expected,"勘误声明的类别或系列与原图不一致")
         require(ref.get("certainty")!="uncertain","未确认的勘误不能变更读数")
         bar=nodes[mark["bar_index"]]
-        require(not any(k.startswith("data-") and k not in {"data-el","data-series","data-category"} for el in (bar,label)
+        require(not any(k.startswith("data-") and k not in {"data-el","data-series","data-category"} for el in (bar,label,*bar.iterancestors(),*label.iterancestors())
                         for k in el.attrib),"原柱形内有额外绑定字段，请先核对附加数据")
         value=Decimal(edit["after"].replace("−","-"))
         require(0<=value<=Decimal(str(max(old["ticks"]))),"新读数超出原图刻度或小于零，需重绘坐标轴")
@@ -306,7 +352,10 @@ def _repair_bars(case,base,out,tables,request):
         ref=edit["source"]
         require((planfile.parent/ref["file"]).resolve()==(base/cell["file"]).resolve()
                 and ref["line"]==cell["line"] and ref["sha256"]==cell["sha256"]
-                and cell["raw"].strip() in ref["quote"],"修订证据必须覆盖同一类别、系列的校准表单元格")
+                and ref["char_start"]<=cell["char_start"]<cell["char_end"]<=ref["char_end"]
+                and ref.get("column",cell["column"])==cell["column"]
+                and ("column_number" not in ref or (type(ref["column_number"]) is int
+                     and ref["column_number"]==cell["column_number"])),"修订证据必须覆盖同一类别、系列的校准表单元格")
         edit["source_cell"]=cell
         item=restored[edit["serialized_index"]]
         field=edit["field"]

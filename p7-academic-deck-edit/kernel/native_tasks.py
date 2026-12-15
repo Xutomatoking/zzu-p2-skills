@@ -100,6 +100,48 @@ def _edit_number(value):
     raise InputIssue("constraint_conflict","页码写法不明确，请使用完整阿拉伯数字。",page=value)
 
 
+def protected_notes(brief, case, pages):
+    """Resolve an explicit keep-verbatim instruction to original slide IDs."""
+    ids=[page["slide_id"] for page in pages]
+    if (case.get("constraints") or {}).get("preserve_notes") is True:
+        return set(ids)
+    text="\n".join(v for v in (case.get("task"),brief) if isinstance(v,str))
+    text=re.sub(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"','',text)
+    zh=r"(?:原稿中?|原有|原)?(?:讲者|演讲者|演讲|发言人)?(?:备注|讲稿)"
+    never=r"(?:不要|不得|禁止|不能|不许|勿|严禁|不允许|不)(?:再|做任何)?(?:改动|改写|修改|改|动|碰|编辑|更新|调整|替换|追加|更改)"
+    page=f"(?:原)?第\\s*{_EDIT_NUMBER}\\s*页"
+    section=page+r"(?:\s*(?:和|、|及|与)\s*"+page+r")*"
+    prefix=r"(?:(?:任何|全部|所有|各页|任何一页的)|"+section+r"(?:的)?)?"
+    en=r"(?:(?:original|speaker|presenter|all|the|any|existing|slide\s+\d+)\s+)*notes\b"
+    locked=set()
+    for line in re.split(r"[，,。；;!\n！？?]|\.(?=\s|$)",text):
+        line=line.strip()
+        directive=(re.search(never+prefix+zh,line)
+            or re.search(zh+r"(?:内容|文字|原文)?(?:必须|须|需|应|请|一律|全部|均|要|务必|一字){0,3}(?:"+never+
+                         r"|保持不变|原样保留|逐字保留|不得改动|不变|照旧)",line)
+            or re.search(r"(?:原样|逐字|完整)保留"+prefix+zh,line)
+            or re.search(r"\b(?:do not|don't|never)\s+(?:change|modify|edit|alter|touch|update|rewrite)\s+"+en,line,re.I)
+            or re.search(r"\b(?:preserve|keep|leave)\s+"+en+r"\s+(?:verbatim|intact|unchanged|untouched)\b",line,re.I)
+            or re.search(en+r"\s+(?:must|shall|should)\s+(?:remain|be kept)\s+(?:unchanged|intact|untouched)\b",line,re.I))
+        if not directive:
+            continue
+        before=line[:directive.start()]
+        after=line[directive.end():]
+        lead=re.search(r"(?:"+section+r"(?:的)?|\bslide\s+\d+)\s*$",before,re.I)
+        tail=re.match(r"\s+(?:on|of|for)\s+slide\s+\d+",after,re.I)
+        segment=(lead[0] if lead else "")+directive[0]+(tail[0] if tail else "")
+        positions=re.findall(r"第\s*("+_EDIT_NUMBER+r")\s*页|\bslide\s+(\d+)",segment,re.I)
+        if positions and not re.search(r"全部|所有|各页|\ball\b",segment,re.I):
+            for a,b in positions:
+                index=_edit_number(a or b)-1
+                if not 0<=index<len(ids):
+                    raise InputIssue("constraint_conflict","备注保护范围中的页码超出原稿。")
+                locked.add(ids[index])
+        else:
+            locked.update(ids)
+    return locked
+
+
 def compile_edits(brief, pages):
     page = rf"(?<!{_EDIT_DIGIT})(?:第\s*)?(?P<page>{_EDIT_NUMBER})\s*页(?:中|上)?(?:的)?\s*"
     quoted = r'["“「‘]([^"”」’\n]+)["”」’]'
