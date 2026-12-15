@@ -18,16 +18,49 @@ _SCALAR = re.compile(r"(.+?)\s*的\s*(延时|延迟|时延|读数|宽度|高度|
 _UNSUPPORTED = re.compile(r"否|或|不|未|无(?!线)|可能|拟|考虑|假设|据称|如果|若|仅当|尚|可选|是否|推测|建议|预计|例如|以及其他|等$|[?？]|[不未]含")
 
 
+_BULLET = re.compile(r"^(?:[-*•]\s+|(?:[（(]\d+[)）]|\d+[、)）．]|\d+\.(?!\d)|[①-⑳])\s*)")
+_ORDER = r"(?:采集|处理|传输|测量|记录|工作|执行|信号|数据|先后)?(?:顺序|流程)\s*[:：]"
+_MEMBER = rf"(?:{_CHINESE}(?:\s*[（(]{_CODE}[)）])?|{_CODE})"
+_BEFORE = re.compile(rf"({_MEMBER})\s*在\s*({_MEMBER})\s*之前")
+_SIMPLE = re.compile(rf"{_MEMBER}\s*先于\s*{_MEMBER}")
+
+
+def _clauses(line):
+    # Split complete independent orders only. A comma in a component list
+    # does not convey direction. All derived clauses cite the whole record.
+    if _UNSUPPORTED.search(line) or "分别" in line:
+        return [line]
+    parts = re.split(r"\s*[,，、]\s*", line)
+    if len(parts)>1:
+        order = re.match(_ORDER, line)
+        if all(re.match(_ORDER, p) or _BEFORE.fullmatch(p) or _SIMPLE.fullmatch(p) for p in parts):
+            return parts
+        if order and all(re.search(r"→|->", p) for p in parts):
+            return [p if re.match(_ORDER, p) else order[0]+p for p in parts]
+    return [line]
+
+
 def _module_records(materials):
-    """Split bullet lists without changing the cited string or its source offsets."""
+    """Preserve exact contiguous evidence even when the order header wraps."""
     for text, anchor in cim._sentence_records(materials):
-        for match in re.finditer(r"[^\n;]+",text):
-            line=match[0].strip()
+        # Join a wrapped header/list within this sentence and block only.
+        # Split using offsets into the original, including intervening newlines.
+        start=0
+        for sep in re.finditer(r"[\n;]|\Z",text):
+            raw=text[start:sep.start()]
+            line=_BULLET.sub("",raw.strip())
+            if sep[0]=="\n" and (re.fullmatch(_ORDER,line) or
+                    re.search(r"(?:包含|包括)\s*[:：]?$|(?:→|->|、)$",line)):
+                continue
+            pos=anchor["char_start"]+start+len(raw)-len(raw.lstrip())
+            start=sep.end()
             if not line:
                 continue
-            pos=anchor["char_start"]+match.start()+match[0].index(line)
-            yield re.sub(r"^(?:[-*•]\s+|\d+[、)]\s*)","",line),dict(
-                anchor,char_start=pos,char_end=pos+len(line),quote=line)
+            quote=raw.strip()
+            ref=dict(anchor,char_start=pos,char_end=pos+len(quote),quote=quote)
+            normalized=re.sub(r"\s*\n\s*", " ", line).rstrip("。；.").strip()
+            for clause in _clauses(normalized):
+                yield clause,ref
 
 
 def extract(materials, profile):
@@ -37,15 +70,20 @@ def extract(materials, profile):
     decl, alias, original = {}, {}, {}
     for text, anchor in records:
         line = text.rstrip("。；.").strip()
-        claim = re.fullmatch(r"(.+?)\s*(包含|包括|先于)\s*(.+)", line)
+        claim = re.fullmatch(r"(.+?)\s*(包含|包括|先于)\s*[:：]?\s*(.+)", line)
+        before = _BEFORE.fullmatch(line)
         composition = re.fullmatch(r"(.+?)\s*(由)\s*(.+?)\s*(?:组成|构成)",line)
-        ordered = re.fullmatch(r"(?:采集|处理|传输|测量|记录|工作|执行|信号|数据)?(?:顺序|流程)\s*[:：]\s*(.+)",line)
+        ordered = re.fullmatch(_ORDER+r"\s*(.+)",line)
         through = re.fullmatch(r"(?:信号|数据|样品|光线)依次(?:经过|通过|流经)(.+)",line)
-        if claim or composition or ordered or through:
-            if _UNSUPPORTED.search(line):
+        if claim or composition or ordered or through or before:
+            if (_UNSUPPORTED.search(line) or "分别" in line or
+                    ((before or (claim and claim[2]=="先于")) and re.search(r"以及|(?<!饱)[和与]",line))):
                 pending.append(anchor)
                 continue
-            if ordered or through:
+            if before:
+                verb = "先于"
+                names = list(before.groups())
+            elif ordered or through:
                 verb = "先于"
                 parts = re.split(r"→|->",ordered[1]) if ordered else re.split(r"[,，、]|以及|(?<!饱)[和与]",through[1])
                 names=[p.strip() for p in parts]
@@ -75,7 +113,7 @@ def extract(materials, profile):
             pending.append(anchor)
         elif m := _SCALAR.fullmatch(line):
             readings.append((m,anchor))
-        elif re.search("包含|包括|先于|组成|构成|依次|→|->|(?:频率|功率|延时|增益|焦距|采样率|电压|读数|温度).*[0-9]", line):
+        elif re.search("包含|包括|先于|组成|构成|依次|→|->|顺序|流程[:：]|之前|之后|早于|晚于|后于|(?:频率|功率|延时|增益|焦距|采样率|电压|读数|温度).*[0-9]", line):
             pending.append(anchor)
     if not decl or not rows:
         return None
@@ -214,6 +252,13 @@ def render(model, profile, engine, constraints, materials, title):
     """Fit independent paths into titled containers and retain per-membership provenance."""
     from kernel.scene import build_figure, split_panels
     from kernel.util import mm2pt
+    # Short punctuation-free paragraphs are sometimes classified as headings.
+    # Never repeat the entire source record as the diagram's heading.
+    if (model.get("meta",{}).get("producer")=="named_modules"
+            and re.search(r"包含|包括|先于|之前|组成|构成|→|->", title)
+            and any(b.get("kind")=="heading" and b["text"].strip()==title and
+                    not title.startswith("#") for src in materials["sources"] for b in src["blocks"])):
+        title = "模块层级与先后顺序" if any(r["type"]=="precedes" for r in model["relations"]) else "模块层级"
     def fallback():
         return build_figure(model,profile,engine,constraints,materials,title)
     plan = _families(model)

@@ -9,9 +9,60 @@ from .reliability import InputIssue
 ACTS = ("question", "method", "result", "conclusion")
 
 
+def _transfer_path(line):
+    """Expand only explicit serial waypoints. The entire sentence is one citation."""
+    start=re.fullmatch(r"(?:冷却水|循环水|冷却液|水流|水|物料|液体|气体|样品|流体)\s*(?:从|由)\s*(.+)",line)
+    if not start or "经" not in start[1]:
+        return None
+    body=start[1]
+    def refuse():
+        raise InputIssue("constraint_conflict","途经设备、顺序或回流不明确，请核对原句："+line[:110])
+    if re.search(r"不|未|禁止|没有|可能|取消|待定|拟|若|可选|或|[?？]|分别|并行|并联|分流|[【】\[\]]",body):
+        refuse()
+    # Explicit returns must close back to a device visited in this route.
+    finish=re.search(r"[,，]?\s*(?:再|然后|随后|最后|最终)?\s*(?:回到|返回|回流至|回流到)\s*(.+)$",body)
+    if finish:
+        body=body[:finish.start()].strip()
+    route=re.fullmatch(r"(.+?)[,，]?\s*(依次|先后)?\s*(?:流经|经过|途经|经)\s*(.+)",body)
+    if not route:
+        refuse()
+    first,serial,tail=route.groups()
+    endpoint=re.search(r"[,，]?\s*(?:随后|最后|再|接着|然后|最终)?\s*(?:流入|流向|进入|送入|到达)\s*(.+)$",tail)
+    if endpoint:
+        tail=tail[:endpoint.start()].strip()
+    elif not serial and not finish:
+        refuse()
+    # Do not interpret unordered parallel alternatives as a series. 饱和器
+    # contains 和 in its name, so it is a single instrument.
+    split=r"、|以及|(?<!饱)[和与]"
+    if re.search(split,tail) and not serial:
+        refuse()
+    parts=[first,*re.split(split,tail)]
+    if endpoint:
+        parts.append(endpoint[1])
+    names=[p.strip() for p in parts]
+    for p in names:
+        if (not re.fullmatch(r"[\w一-鿿][\w一-鿿 .()（）\-]{0,59}",p)
+                or re.search(r"经|流入|流向|回到|进入|再由|之后|送至|回流|流出|向下|然后|最后|(?<!饱)[和与]",p)):
+            refuse()
+    if len(set(names))!=len(names):
+        refuse()
+    result=[(a,b,"flows_to",False) for a,b in zip(names,names[1:])]
+    if finish:
+        destination=finish[1].strip()
+        if destination not in names[:-1]:
+            refuse()
+        result.append((names[-1],destination,"flows_to",True))
+    return result
+
+
 def _passage_links(line, known=()):
     """Only accept complete, directional assertions. No adjacency inference."""
     typed = re.fullmatch(r"(物料|信号|回流|material|signal|return)\s*[:：]\s*(.+)",line,re.I)
+    if not typed or typed[1] in ("物料","material"):
+        path=_transfer_path(typed[2] if typed else line)
+        if path:
+            return path
     pattern = (r"→|->|←|<-|⇒|↔|发送信号|传输信号|信号(?:传送|发送|传输|送)(?:至|到|给)|流向|回流至|流入|汇入|"
                r"flows? from|returns? from|sends? (?:a |its )?signals? to")
     if not typed and not re.search(pattern,line,re.I):
@@ -149,7 +200,7 @@ def _route_parameters(model, materials):
     known = {e.get("device_id", e["label"]): e["id"] for e in model["entities"]}
     quantity = r"([+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+−-]?\d+)?)"
     unit = r"((?:[μµmkMG]?(?:Hz|Pa|V|A|L|W)|°C|℃|K|rpm|r/min|[mμµ]?L/(?:s|min|h)|m³/h|ns|ms|[μµ]s|s|min|h|毫秒|秒|分钟|小时|摄氏度|伏|瓦|赫兹))"
-    pattern = re.compile(r"(.+?)(?:\s*的\s*|\s+)(流量|压力|温度|转速|电压|电流|频率|延时|功率|容积|"
+    pattern = re.compile(r"(.+?)(?:\s*的\s*|\s+)(流量|压力|温度|转速|电压|电流|频率|延时|功率|容积|读数|"
                          r"flow rate|pressure|temperature|voltage|current|frequency|delay|power|volume)"
                          r"\s*(?:为|是|=|is\s+|was\s+)\s*" + quantity + r"\s*" + unit, re.I)
     readings = {}

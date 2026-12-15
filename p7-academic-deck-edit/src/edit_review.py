@@ -125,6 +125,42 @@ def check_statistics(before, after):
         return "negation_changed"
 
 
+def check_conclusions(before,after):
+    """Keep the polarity of explicit research findings, including lexical negatives."""
+    a,b = (unicodedata.normalize("NFKC",s) for s in (before,after))
+    # Counting whole-paragraph negations cannot distinguish a lack of
+    # evidence from evidence against an effect. Test their scopes separately.
+    missing = (r"\b(?:no|insufficient|inadequate|little|without|lack(?:ed)? of)\s+"
+               r"(?:(?:clear|convincing|reliable|statistical|strong|sufficient)\s+)*evidence\b|"
+               r"\b(?:not|never|failed to|unable to|cannot|could not|didn['’]t)\s+"
+               r"(?:demonstrate|show|confirm|establish|prove|find|rule out)\b|"
+               r"(?:未|不能|无法|不足以|没有)(?:能|够|得以)?(?:证实|证明|显示|确认|发现|排除|支持)|"
+               r"(?:无|没有|缺乏|缺少)(?:足够|充分|明确|可靠|直接|统计学)?证据")
+    adverse = (r"\bevidence\s+(?:of\s+no\b|against\b|for\s+no\b)|"
+               r"(?:已|可)?(?:证明|证实|确认|显示|证据支持)(?:了)?(?:无|不|未)")
+    for expression in (missing,adverse):
+        if len(re.findall(expression,a,re.I))!=len(re.findall(expression,b,re.I)):
+            return "evidence_polarity_changed"
+    # A prefix or an endpoint substitution may change the conclusion even
+    # when all values, group names and explicit negation counts are identical.
+    distinctions = (
+        ("significance",r"非(?:统计学)?显著|\b(?:non[- ]?|in)significan\w*\b"),
+        ("inference",r"结论不确定|尚无定论|\binconclusive\w*\b"),
+        ("equivalence",r"等效(?:性)?|\bequivalen(?:t|ce|cy)\b"),
+        ("noninferiority",r"非劣(?:效)?(?:性)?|\bnon[- ]?inferior(?:ity)?\b"),
+        ("superiority",r"优效(?:性)?|优于|\bsuperior(?:ity)?\b"),
+    )
+    for family,expression in distinctions:
+        if len(re.findall(expression,a,re.I))!=len(re.findall(expression,b,re.I)):
+            return "conclusion_"+family+"_changed"
+    def endpoints(text):
+        return [m.lastindex for m in re.finditer(
+            r"(死亡率|病死率|\bmortality(?: rate)?\b)|"
+            r"(生存率|存活率|\bsurvival(?: rate)?\b)",text,re.I)]
+    if endpoints(a)!=endpoints(b) and (_NUMBER.search(a) or (endpoints(a) and endpoints(b))):
+        return "statistic_endpoint_changed"
+
+
 class Review:
     def __init__(self, materials):
         self.blocks = {b["locator"]: b["text"] for s in materials["sources"] for b in s["blocks"]}
@@ -268,7 +304,7 @@ class Review:
         return [i for i, name in _references(text) if name == old]
 
     def rewrite(self, before, after):
-        return check_groups(before, after) or check_statistics(before, after)
+        return check_groups(before, after) or check_statistics(before, after) or check_conclusions(before,after)
 
     def check_evidence(self, slides):
         """Remove prefix-only table/category citations and figure labels counted as data."""

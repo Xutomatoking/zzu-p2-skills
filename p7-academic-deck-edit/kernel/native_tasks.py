@@ -83,8 +83,25 @@ def index_original(source, materials):
     return pages
 
 
+# Consume the whole numeral before interpreting it. A suffix such as 二 in
+# 第十二页 must never be accepted as a stand-alone pointer to page 2.
+_EDIT_DIGIT = r"[\d零〇一二三四五六七八九十百千万亿两]"
+_EDIT_NUMBER = _EDIT_DIGIT + "+"
+
+
+def _edit_number(value):
+    if value.isdecimal() and len(value)<=8:
+        return int(value)
+    if len(value)==1 and value in _DIGITS:
+        return _DIGITS.index(value)
+    match = re.fullmatch(r"([一二三四五六七八九]?)十([一二三四五六七八九]?)",value)
+    if match:
+        return 10*_DIGITS.index(match[1] or "一")+_DIGITS.index(match[2] or "零")
+    raise InputIssue("constraint_conflict","页码写法不明确，请使用完整阿拉伯数字。",page=value)
+
+
 def compile_edits(brief, pages):
-    page = rf"(?:第\s*)?(?P<page>{_NUMBER})\s*页(?:中|上)?(?:的)?\s*"
+    page = rf"(?<!{_EDIT_DIGIT})(?:第\s*)?(?P<page>{_EDIT_NUMBER})\s*页(?:中|上)?(?:的)?\s*"
     quoted = r'["“「‘]([^"”」’\n]+)["”」’]'
     patterns = [
         ("shorten", page + r"(?:将|把)?\s*" + quoted + r"\s*(?:缩短|缩写|精简|压缩|改|替换)(?:为|成)\s*" + quoted),
@@ -109,7 +126,7 @@ def compile_edits(brief, pages):
     for kind, region in (("notes", notes), ("slide", "")):
         start = page + r"[:：,，]?\s*" + region
         patterns.extend([
-            ("shorten:"+kind, start + r"(?:请)?(?:将|把)?\s*" + quoted + r"\s*(?:缩短|缩写|精简|压缩|简写|浓缩)(?:为|成|至)\s*" + quoted),
+            ("shorten:"+kind, start + r"(?:请)?(?:将|把)?\s*" + quoted + r"\s*(?:缩短|缩写|精简|压缩|简写|浓缩|缩)(?:为|成|至)\s*" + quoted),
             ("emphasis:"+kind, start + r"(?:请)?(?:加粗|强调)\s*" + quoted),
             ("emphasis:"+kind, start + r"(?:请)?(?:将|把)?\s*" + quoted + r"\s*(?:加粗|强调)"),
         ])
@@ -118,12 +135,13 @@ def compile_edits(brief, pages):
         ("emphasis:notes", r"(?:加粗|强调)\s*"+page+notes+quoted),
     ])
     matches = []
+    scoped = set()
     for op, pattern in patterns:
         for match in re.finditer(pattern, brief):
             if any(match.start() < end and match.end() > start for start, end, _ in matches):
                 continue
             groups = list(match.groups())
-            pos = _number(groups.pop(match.re.groupindex["page"] - 1))
+            pos = _edit_number(groups.pop(match.re.groupindex["page"] - 1))
             if not 1 <= pos <= len(pages):
                 raise InputIssue("constraint_conflict", "指定页码超出原稿范围。", page=pos)
             action, _, target = op.partition(":")
@@ -132,19 +150,29 @@ def compile_edits(brief, pages):
                 edit["target"]="notes"
             if action=="shorten":
                 edit["replacement"] = groups[1]
-            end=match.end()
+            start,end=match.span()
+            # A leading region belongs to this command, not to body text on
+            # the same page. Never consume across list items or sentences.
+            prefix = re.search(
+                r"(?i:(?:仅|只)?(?:在|修改|改动|改)?(?:演讲者?|讲者|发言人)?(?:备注|讲稿)(?:中|里|内)?|"
+                r"(?:only[ \t]+)?in[ \t]+(?:the[ \t]+)?(?:speaker[ \t]+|presenter[ \t]+)?notes?(?:[ \t]+only)?)"
+                r"[ \t]*[,，:：][ \t]*(?:将|把)?[ \t]*$",brief[:start])
+            if prefix:
+                edit["target"]="notes"
+                start=prefix.start()
+                scoped.add(start)
             suffix=re.match(r"[ \t]*[,，]?[ \t]*(?:(?:in (?:the )?)?(?:speaker |presenter )?notes?(?: only)?|(?:仅改|只改|仅限|只限)(?:演讲者?|讲者)?(?:备注|讲稿))(?![A-Za-z])(?=[ \t]*(?:[.。;；!?！？\n]|$))", brief[end:], re.I)
             if suffix and target!="notes":
                 if len(matches)>0 and re.search(r"(?:only|仅改|只改|仅限|只限)",suffix.group(),re.I):
                     return [],brief
                 edit["target"]="notes"
                 end+=suffix.end()
-            matches.append((match.start(), end, edit))
+            matches.append((start,end,edit))
     original = [p["slide_id"] for p in pages]
     order = original.copy()
     actions = (
-        rf"(?:把|将)?第\s*({_NUMBER})\s*页\s*(?:移到|移至|移动到|放到|放在)\s*第\s*({_NUMBER})\s*页(?:之)?(前|后)",
-        rf"(?:交换|对调)\s*第\s*({_NUMBER})\s*页\s*(?:与|和|、)\s*第\s*({_NUMBER})\s*页",
+        rf"(?:把|将)?第\s*({_EDIT_NUMBER})\s*页\s*(?:移到|移至|移动到|放到|放在)\s*第\s*({_EDIT_NUMBER})\s*页(?:之)?(前|后)",
+        rf"(?:交换|对调)\s*第\s*({_EDIT_NUMBER})\s*页\s*(?:与|和|、)\s*第\s*({_EDIT_NUMBER})\s*页",
         r"(?i:move\s+slide\s+(\d+)\s+(before|after)\s+slide\s+(\d+))",
         r"(?i:swap\s+slides?\s+(\d+)\s+and\s+(?:slide\s+)?(\d+))",
     )
@@ -153,7 +181,7 @@ def compile_edits(brief, pages):
     for start, k, m in moves:
         if any(start < b and m.end() > a for a, b, _ in matches):
             continue
-        a, b = _number(m[1]), _number(m[3 if k == 2 else 2])
+        a, b = _edit_number(m[1]), _edit_number(m[3 if k == 2 else 2])
         if a == b or not (1 <= a <= len(order) and 1 <= b <= len(order)):
             raise InputIssue("constraint_conflict", "调序需要两个不同且有效的原页码。")
         first, target = original[a-1], original[b-1]
@@ -165,6 +193,17 @@ def compile_edits(brief, pages):
             order.remove(first)
             order.insert(order.index(target) + int(after), first)
         matches.append((start, m.end(), dict(op="reorder", order=order.copy())))
+    # A single leading notes qualifier followed by a list could apply to all
+    # its members. Do not silently redirect the next member to slide text.
+    active = False
+    last = 0
+    for start,end,edit in sorted(matches):
+        if re.search(r"[。；;！!？?\n]|\.(?=\s|$)",brief[last:start]):
+            active = False
+        active = active or start in scoped
+        if active and edit.get("target")!="notes":
+            return [],brief
+        last = end
     rest = brief
     for start, end, _ in sorted(matches, reverse=True):
         rest = rest[:start] + rest[end:]
@@ -185,6 +224,11 @@ def compile_edits(brief, pages):
     rest = "；".join(remainder)
     if re.search(r"(?i:\b(?:if|unless|except|instead of|skip|avoid|without|mustn['’]t|don['’]t)\b)|如果|除非|暂缓|不许|无需|不能|跳过|不允许|避免|而非|不是|不应|请别|只改备注|仅限备注|讲者备注|(?:speaker|presenter) notes?|notes only", rest):
         return [], brief
+    # A remaining range, target or scoped instruction may refer to a different
+    # page than the match. Require an explicit operation for each original page.
+    if re.search(rf"第\s*{_EDIT_NUMBER}\s*(?:页|[、,，至到和与~～-]|$|；)|\bslides?\s+\d+|第\s*$|"
+                 r"(?:仅|只)(?:在|改动?|修改|限)?(?:备注|讲稿|标题)|(?:备注|讲稿)(?:中|里|内)",rest,re.I):
+        return [],brief
     # Unhandled or negated instructions must never be silently applied.
     if re.search(r"不要|不得|禁止|请勿|切勿|别|不必|取消|do not|don't|\bnot\b|不\s*$", rest, re.I):
         return [], brief
