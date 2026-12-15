@@ -43,6 +43,31 @@ def svg_check(path: str, scene: dict) -> dict:
         result["missing_readings"] = missing
         result["checks"]["readings_match_source"] = not missing
     if scene.get("meta", {}).get("profile") == "p5":
+        # Verify each label at its own anchor, including derived readings and units.
+        # Repeated values on another branch do not count as evidence.
+        from collections import defaultdict
+        by_id = defaultdict(list)
+        for node in texts:
+            by_id[node.get("data-el")].append(node)
+        changed = []
+        expected_ids = set()
+        for item in scene["items"]:
+            if item["t"] != "text":
+                continue
+            key = item["id"]
+            expected_ids.add(key)
+            nodes = by_id.get(key, [])
+            if len(nodes) != 1:
+                changed.append(key)
+                continue
+            node = nodes[0]
+            if ("".join(node.itertext()) != item["s"] or
+                    (node.get("data-cim") or "") != (item.get("cim") or "") or
+                    any(abs(float(node.get(axis)) - item[axis]) > .02 for axis in ("x", "y"))):
+                changed.append(key)
+        changed.extend(key or "<untagged>" for key in by_id if key not in expected_ids)
+        result["altered_abstract_labels"] = changed
+        result["checks"]["abstract_labels_match"] = not changed
         w, h = scene["canvas"]["w"], scene["canvas"]["h"]
         outside = [n.get("data-el") for n in texts
                    if not (0 <= float(n.get("x")) <= w and

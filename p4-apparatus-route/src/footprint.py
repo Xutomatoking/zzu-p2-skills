@@ -18,7 +18,10 @@ _plan_canvas = ContextVar("plan_canvas",default=None)
 
 def requested_dpi(case, default):
     constraints = case.get("constraints") or {}
-    raw = constraints.get("min_dpi", constraints.get("dpi", default))
+    from kernel.reliability import resolve_dpi
+    if "dpi" in constraints:
+        return resolve_dpi(constraints,default,1200,72)
+    raw = constraints.get("min_dpi", default)
     try:
         dpi = math.ceil(float(raw))
         if isinstance(raw, bool) or not 0 < dpi <= 1200:

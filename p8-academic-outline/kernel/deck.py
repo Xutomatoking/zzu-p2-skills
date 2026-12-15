@@ -900,18 +900,39 @@ def _paper_heading(page, text, width, size):
         choices=[(abs(measure(a)-measure(b)),a+"\n"+b) for a,b in pairs
                  if b and max(measure(a),measure(b))<width-2]
         return min(choices)[1] if choices else text
-    if not text.isascii():
+    if not re.search(r"[A-Za-z]", text):
         return text
     choices=[]
     for m in re.finditer(r" ",text):
         a,b=text[:m.start()],text[m.end():]
         if re.search(r"(?:\d[%]?|\bFig\.|\bFigure|\bTable)$",a,re.I) or a.count("(")!=a.count(")"):
             continue
+        if re.search(r"\b(?:no|not|without|95%|vs\.?|non)\s*$",a,re.I) or re.match(r"^[.,;:)]",b):
+            continue
         left,right=measure(a),measure(b)
         if max(left,right)<width-2:
             penalty = 0 if re.match(r"[-+(\d]|(?:in|by|of|for|was|were)\b",b,re.I) else 32
             choices.append((abs(left-right)+penalty,a+"\n"+b))
     return min(choices)[1] if choices else text
+
+
+def _tie_statement(page):
+    """Balance short statements and their qualification without reflowing a template."""
+    panel=next((o for o in page.items if o["id"]=="discussion_panel"),None)
+    claim=[o for o in page.items if o["id"].startswith("claim_") and o["t"]=="text"]
+    if not claim or not panel:
+        return
+    end=max(o["y"]+.38*o["size"] for o in claim)
+    gap=panel["y"]-end
+    shift=max(0,STEP*int((gap-34)/(2*STEP)))
+    for o in page.items:
+        if o in claim or o["id"].startswith("discussion_"):
+            dy=shift if o in claim else -shift
+            o["y"]+=dy
+            if "box" in o:
+                o["box"][1]+=dy
+    panel["fill"]="#EFF4F8"
+    page.rect("scope_rule",(panel["x"],panel["y"],3,panel["h"]),page.accent)
 
 
 def _paper_page(page, slide, idx, text, figure):
@@ -956,6 +977,7 @@ def _paper_page(page, slide, idx, text, figure):
         if prompt:
             page.text("discussion",prompt,(x,y+split,w,h-split),16,color=page.accent,
                       panel=CARD,inset=16,whole=True)
+            _tie_statement(page)
         return "statement"
     caption="" if figure.get("mapped") else " ".join(figure["caption"].split())
     if len(caption)>170 or caption==claim:
@@ -1070,6 +1092,7 @@ def _outline_page(page, slide, idx, text):
         raise InputIssue("constraint_conflict","该段落需要使用其他版式。")
     page.text("discussion",prompt,(x,y+64+area,w,question_h),16,
               color=page.accent,panel=CARD,inset=16,whole=True,cjk_spacing=True)
+    _tie_statement(page)
     return prompt
 
 
@@ -1195,6 +1218,135 @@ def _slide_items(slide, idx, profile, metrics, canvas, figure, history, contrast
             "claim": slide.get("claim"), "source": slide}
 
 
+def _interval_difference(text):
+    """A single complete CI for a reported *difference*. No sign, direction or unit inference."""
+    number = r"[+−-]?\d+(?:\.\d+)?"
+    lead = r"(?:\bdifference\s+(?:(?:was|is|of)\s+|[=:]\s*)?|差值(?:为|是|[=:：])?)"
+    pattern = (lead + rf"\s*({number})\s*([A-Za-z%µμ°℃]+|个百分点|秒|分钟|天|毫米|厘米|分)"
+               r"\s*[（(]\s*(\d{2}(?:\.\d+)?)\s*%\s*(?:CI\b|置信区间)\s*[:：]?\s*"
+               rf"({number})\s*(?:to|至|,|，|–)\s*({number})\s*([A-Za-z%µμ°℃]+|个百分点|秒|分钟|天|毫米|厘米|分)?"
+               r"\s*(?=[）)]|[,，;；]\s*[Pp]\s*[=<>])")
+    match = re.search(pattern,text,re.I)
+    if (not match or len(re.findall(r"\bCI\b|置信区间",text,re.I))!=1
+            or re.search(r"relative|ratio|logarithm|odds|fold|hazard|posterior|predict(?:ion|ive)|exploratory|"
+                         r"secondary|prior study|previously|subgroup|相对|比率|对数|风险比|后验|预测|探索性|次要|亚组|既往",text,re.I)
+            or len(re.findall(r"\bdifference\b|差值",text,re.I))!=1):
+        return None
+    point,unit,level,low,high,upper_unit = match.groups()
+    if upper_unit and upper_unit!=unit:
+        return None
+    if max(map(len,(point,low,high)))>9 or len(unit)>10 or not 0<float(level)<100:
+        return None
+    values = [float(t.replace("−","-")) for t in (low,point,high)]
+    a,b,c = values
+    if not (a<0<c and a<b<c):
+        return None
+    return dict(estimate=point,unit=unit,confidence=level+"%",lower=low,upper=high,
+                start=match.start(),end=match.end(),criterion="lower < 0 < upper",
+                chart_safe=min(abs(a),abs(b),c,b-a,c-b) >= .11*(c-a))
+
+
+def _study_scope(slide, slides, materials):
+    """A study-wide limitation must have a unique exact source in the same paper."""
+    primary = slide.get("evidence") or {}
+    doc = primary.get("locator","").split(":")[0]
+    claim = primary.get("quote","")
+    if (not doc or not primary.get("checked") or _SIDE_RESULT.search(claim)
+            or _cited_report(claim) or not _PAPER_PRIMARY.search(claim)
+            or re.search(r"\b(?:trial|study|cohort)\s+[A-Z0-9]\b|研究[一二三四五六七八九十0-9]|亚组",claim)):
+        return None
+    matches = []
+    for peer in slides:
+        ev = peer.get("evidence") or {}
+        quote = ev.get("quote") or ""
+        if (peer is slide or not ev.get("checked") or ev.get("locator","").split(":")[0]!=doc
+                or len(quote)>145 or bool(re.search(r"[一-鿿]",quote))!=bool(re.search(r"[一-鿿]",claim))
+                or _SIDE_RESULT.search(quote) or _cited_report(quote)
+                or re.search(r"\b(?:previous|prior|another|other study|subgroup|secondary|pilot)\b|"
+                             r"\b(?:trial|study|cohort)\s+[A-Z0-9]\b|研究[一二三四五六七八九十0-9]|试点|亚组|另[一项]|既往",quote,re.I)
+                or not re.search(r"^(?:(?:研究)?局限(?:性)?(?:在于|包括|为|[：:])?|本(?:研究|试验))?.{0,10}"
+                                 r"(?:仅(?:纳入|包括|覆盖|涉及|来自|限于)|不能外推|不宜推广)|"
+                                 r"^only\b.{4,100}\b(?:participated|were (?:included|enrolled|sampled)|took part)\b|"
+                                 r"\b(?:limited to (?:one|a single)|limits? generalizability)\b",quote,re.I)):
+            continue
+        if ev_mod.verify(ev,materials)["ok"]:
+            matches.append(ev)
+    return dict(matches[0]) if len(matches)==1 else None
+
+
+def _talk_content(slide, figure, contrast_limit, materials, slides):
+    """Use full, sourced clauses inside template slots. Keep rehearsal questions in notes."""
+    text, details = _page_content(slide)
+    zh = bool(re.search(r"[\u3400-\u9fff]",text))
+    role = slide.get("narrative_role") or slide.get("story_role") or _talk_role(text)
+    labels = {"context":("研究问题","Research question"),"method":("研究设计","Study design"),
+              "result":("研究结果","Findings"),"limit":("适用范围","Scope of the findings"),
+              "decision":("建议与决策","Recommendations"),"contribution":("研究贡献","Contribution"),
+              "conclusion":("研究结论","Conclusion"),"resource":("投入与周期","Resources"),
+              "resource_gap":("待核实的投入","Open costs"),"progress":("当前进展","Progress")}
+    label = labels.get(role,("研究概况","Study overview"))
+    if role == "context" and not re.search(r"whether|asked|question|能否|是否|[？?]|研究问题",text,re.I):
+        label = ("研究背景","Background")
+    if role == "result":
+        if _SIDE_RESULT.search(text):
+            label = (("次要结局","Secondary outcome") if re.search(r"secondary|次要",text,re.I)
+                     else ("探索性分析","Exploratory analysis"))
+        elif _PAPER_PRIMARY.search(text):
+            label = ("主要结果","Primary finding")
+    if slide.get("pilot_comparison"):
+        label = ("先导试验","Pilot study")
+    heading = label[0 if zh else 1]
+    interval = _interval_difference(text) if role=="result" and not figure and not details else None
+    if interval:
+        interval["locator"] = slide["evidence"]["locator"]
+        interval["zero_label"] = "0（差值为零）" if zh else "0 (no difference)"
+        interval["axis_caption"] = (interval["confidence"]+" 置信区间（"+interval["unit"]+"）" if zh
+                                    else interval["confidence"]+" CI ("+interval["unit"]+")")
+        slide["interval_reading"] = interval
+        heading = (f"{interval['confidence']} 置信区间跨越零点" if zh else
+                   f"The {interval['confidence']} CI spans zero")
+    if not contrast_limit and role=="result" and not figure and not details:
+        scope = _study_scope(slide,slides,materials)
+        if scope:
+            contrast_limit = scope["quote"]
+            slide["scope_evidence"] = scope
+            slide["notes"] += ("\n适用范围  " if zh else "\nStudy scope  ") + contrast_limit + "  " + _citation(scope)
+    paragraphs = [text, *details]
+    if contrast_limit:
+        slide["discussion"] = contrast_limit
+        paragraphs.append(contrast_limit)
+    if slide.get("interval_detail"):
+        paragraphs.append(slide["interval_detail"])
+    if slide.get("figure_warning"):
+        paragraphs.append(slide["figure_warning"])
+    caption = (figure or {}).get("caption")
+    if caption and not figure.get("mapped") and caption != text:
+        paragraphs.append(caption)
+    table = (figure or {}).get("table") or {}
+    if table.get("selected_row"):
+        rows = table["rows"]
+        values = rows[table["selected_row"]-1]
+        pairs = [k["text"]+" = "+v["text"] for k,v in zip(rows[0],values)]
+        paragraphs.append("   ·   ".join(pairs))
+        slide["figure"]["table"]["editable_extract"] = True
+    # Keep internal identifiers and filenames out of the projection.
+    refs = [slide["evidence"]]
+    for field in ("scope_evidence","note_evidence"):
+        if slide.get(field) and slide[field].get("checked"):
+            refs.append(slide[field])
+    sources = {s["source_id"]:s for s in materials["sources"]}
+    for ev in refs:
+        source = sources.get(ev["locator"].split(":")[0]) or {}
+        filename = os.path.basename(source.get("path") or "")
+        if filename:
+            ev["source_file"] = filename
+            if filename not in slide["notes"]:
+                slide["notes"] += ("\n来源  " if zh else "\nSource  ")+filename+"  "+ev["locator"].split(":")[0]
+    paragraphs = list(dict.fromkeys(v for v in paragraphs if v.strip()))
+    return dict(title=heading,role=role,body=paragraphs,image=figure,interval=interval,
+                emphasis=contrast_limit,caption=caption)
+
+
 def _speaker_notes(slide):
     ev = slide.get("evidence") or {}
     note = slide.get("notes") or ""
@@ -1295,6 +1447,8 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             mapped = MappedFigures(constraints.get("figure_map",case.get("figure_map")),input_dir)
 
     def source_page(slide, idx, theme, canvas, history):
+        for derived in ("scope_evidence","interval_reading"):
+            slide.pop(derived,None)
         ev = slide.get("evidence") or {}
         anchored = paper.blocks.get(ev.get("locator"))
         if anchored and ev.get("checked"):
@@ -1335,6 +1489,18 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                 and (spec.get("meta") or {}).get("producer") == "rules"
                 and slide.get("discussion") == _discussion(slide["claim"], "result")):
             limit = paper_sources.contrast_limit(slide, spec["meta"].get("scope_targets") or {}, materials)
+        if template and generated:
+            if ev.get("checked") is False:
+                raise InputIssue("missing_input:evidence","模板页主张缺少原文定位。",slide=idx)
+            content = _talk_content(slide, figure, limit, materials, slides)
+            if constraints.get("interval_chart") is False or re.search(
+                    r"(?:仅用|只用|仅限|只保留)(?:原图|原文|文字)|(?:勿|不|禁止)(?:自行)?(?:绘制|重绘|画|添加|新增).{0,6}图|"
+                    r"\b(?:no (?:new |additional )?(?:charts?|figures?|graphics?)|text[ -]only|do not (?:draw|add|redraw))\b",
+                    brief,re.I):
+                content["interval"] = None
+            visible = [content["title"], *content["body"]]
+            return dict(layout=None, talk=content, source=slide, notes=slide["notes"],
+                        items=[dict(t="text",id=f"content_{i}",s=value) for i,value in enumerate(visible)])
         return _slide_items(slide, idx, theme, metrics, canvas, figure, history, limit)
 
     authored = read_json(cim_path) if mode and cim_path else None
@@ -1358,6 +1524,8 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                     raise InputIssue("constraint_conflict", "重排指令需要幻灯片编号列表。")
             elif not isinstance(edit.get("slide_id"), int):
                 raise InputIssue("constraint_conflict", "编辑指令需要目标页编号。")
+            elif op == "bar_axis" and profile.get("id")=="p7":
+                continue
             elif op == "chart_point":
                 from .native_frames import validate
                 validate(edit, materials)
@@ -1576,6 +1744,13 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     generated = profile.get("id") in ("p6", "p8") and mode!="edit"
     template = None
     tpl = constraints.get("template")
+    if generated and not tpl:
+        candidates = [name for name in os.listdir(input_dir) if not name.startswith("~$")
+                      and name.lower().endswith((".pptx",".potx"))
+                      and re.search(r"template|master|模板|母版|\.potx$",name,re.I)]
+        if len(candidates)==1:
+            tpl = candidates[0]
+            constraints["template"] = tpl
     if generated and tpl:
         cand = os.path.join(input_dir, tpl)
         if os.path.isfile(cand):
@@ -1626,17 +1801,41 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
     write_json(os.path.join(work_dir, "deck.json"), spec)
 
     # ---- render
+    if generated and template:
+        from . import native_tasks, office_pdf
+        template_rows = []
+        layout_names = constraints.get("layouts") or []
+        if not isinstance(layout_names,list) or not all(isinstance(v,str) for v in layout_names):
+            raise InputIssue("constraint_conflict","layouts 需按页提供版式名称列表。")
+        for page in deck["slides"]:
+            src, planned = page["source"], page["talk"]
+            template_rows.append(dict(claim=src.get("claim"),kind=src.get("kind"),
+                                      layout=src.get("template_layout"),notes=src["notes"],
+                                      evidence=src["evidence"],_talk=planned))
+        def talk_page(row):
+            plan = row["_talk"]
+            return plan["title"], plan["body"], plan["image"]
+        native, info = pptxout.adapt_template(template,pptx_path,template_rows,layout_names,talk_page,use_hans=True)
+        native = native_tasks.handle_partial_geometry(native,pptx_path,info)
+        info.update(source=os.path.basename(template),removed_samples=len(master.slides))
+        reports["template_report"] = info
+        for src, actual, record in zip(slides,native.slides,info["slides"]):
+            src["rendered_layout"] = actual.slide_layout.name
+            record["role"] = deck["slides"][record["slide"]-1]["talk"]["role"]
+            record["slide_id"] = actual.slide_id
+        write_json(os.path.join(work_dir,"deck.json"),spec)
     pptx_info = ({"bytes": os.path.getsize(pptx_path)} if native is not None else
                  pptxout.write_deck(deck, pptx_path, png_dir=None, template=template))
-    if generated and template and native is None:
-        from . import office_pdf
+    if generated and template:
         size = (deck["canvas"]["w"], deck["canvas"]["h"])
         pdf_info, native_render = office_pdf.render(pptx_path, pdf_path, len(slides), size)
         if pdf_info is None:
             issue = issue or InputIssue("missing_input:office_renderer", native_render["detail"])
     if pdf_info is None:
+        fallback = (_native_scene(native, engine, os.path.join(work_dir, "preview-media"))
+                    if generated and template else deck)
         pdf_info = pdfout.write_pages([{"canvas": deck["canvas"], "items": s["items"]}
-                                       for s in deck["slides"]], pdf_path, fontset,
+                                       for s in fallback["slides"]], pdf_path, fontset,
                                       title=deck["title"])
     png_dir = ensure_dir(os.path.join(out_dir, "previews"))
     pngs = []
@@ -1703,6 +1902,12 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             checks["pdf"]["checks"].pop("page_size_16_9")
             checks["pdf"]["checks"]["matches_pptx_size"] = all(
                 abs(v - actual) < 0.1 for v, actual in zip(pdf_info["page_pt"], reopened["slide_size_pt"]))
+        if template and native_render and native_render.get("fidelity")=="native":
+            rows = native_tasks.verify_pdf(native,pdf_path,template_rows=reports["template_report"]["slides"])
+            checks["pdf"]["native_text_audit"] = rows
+            checks["pdf"]["checks"]["native_page_text"] = len(rows)==len(slides) and all(not r["missing"] for r in rows)
+            template_issue = native_tasks.delivery_issue("template",reports,checks)
+            issue = issue or template_issue
         checks["pdf"]["pages_with_expected_text"] = matched
         checks["pdf"]["checks"]["text_extractable"] = len(matched) == len(slides) and all(matched)
 
@@ -1720,7 +1925,7 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
             checks["evidence"]["backup_failed"] = [s["question"] for s in spec["qa_backup"]
                                                   if not s["evidence"]["checked"]]
             checks["evidence"]["ok"] &= not checks["evidence"]["backup_failed"]
-        if native is not None:
+        if native is not None and not generated:
             checks["pdf"]["checks"].pop("page_size_16_9")
             checks["pdf"]["checks"]["matches_pptx_size"] = all(
                 abs(v - actual) < 0.1 for v, actual in zip(pdf_info["page_pt"], reopened["slide_size_pt"]))
@@ -1837,6 +2042,7 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
         claims.append({"slide": i, "claim": s.get("claim"), "evidence": ev,
                        **({"figure":s["figure"]} if profile.get("id") in ("p6","p8") and mode!="edit" and s.get("figure") else {}),
                        **({"objects": s["objects"]} if "objects" in s else {}),
+                       **{key:s[key] for key in ("scope_evidence","interval_reading") if key in s},
                        **({"note_evidence": s["note_evidence"]} if s.get("note_evidence") else {})})
     notes = {"total_chars": sum(len(s.get("notes") or "") for s in slides),
              "per_slide": [{"slide": i, "chars": len(s.get("notes") or ""),
@@ -1859,6 +2065,11 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                "outline": outline, "claims": claims, "notes": notes, **reports,
                "slides": {"count": len(slides), "size_pt": deck["canvas"],
                           "preview_files": len(pngs)}})
+    if os.path.isfile(pdf_path):
+        try:
+            result["qa"]["render_review"]=_render_review(pdf_path,claims)
+        except (ImportError,RuntimeError,ValueError,OSError,AttributeError,KeyError,TypeError) as exc:
+            result["qa"]["render_review_error"]=str(exc)
     if profile.get("id") in ("p6","p8") and reports.get("required_figures",{}).get("missing"):
         result["uncertainty"].append(dict(item="required_figures", reason="required_figure_not_displayed",
                                           missing=reports["required_figures"]["missing"]))
@@ -1959,6 +2170,13 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                ("\n\n"+"\n".join(notices) if notices else ""))
     from .selfcheck import reconcile
     reconcile(sc,result)
+    if mode=="outline":
+        if os.path.isfile(os.path.join(os.path.dirname(__file__),"..","src","presenter.py")):
+            from src.presenter import handout
+        else:
+            from package_src.p8.src.presenter import handout
+        write_text(os.path.join(out_dir,"presenter.html"),handout(spec,materials,pngs,result["status"]))
+        result["artifacts"]["presenter"]="presenter.html"
     write_json(os.path.join(out_dir, "selfcheck.json"), sc)
     write_text(os.path.join(out_dir, "selfcheck.md"), _selfcheck_md(sc))
     result["qa"]["seconds"] = round(time.time() - t0, 3)
@@ -2044,6 +2262,36 @@ def _jaccard(a: str, b: str) -> float:
     if not ta or not tb:
         return 0.0
     return len(ta & tb) / len(ta | tb)
+
+
+def _render_review(pdf_path,claims):
+    """Advisory observations from final PDF text. Never rewrite source charts or masters."""
+    import pymupdf
+    pages=[]
+    with pymupdf.open(pdf_path) as pdf:
+        for index,page in enumerate(pdf):
+            objects=claims[index].get("objects",[]) if index<len(claims) else []
+            bars=[o for o in objects if o.get("bar_chart")]
+            spans=[s for b in page.get_text("dict",flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
+                   for line in b.get("lines",[]) for s in line["spans"] if s["text"].strip()]
+            fonts=sorted({s["font"] for s in spans})
+            review=[]
+            for o in bars:
+                for axis in o["value_axes"]:
+                    if axis["minimum"] not in ("0","0.0"):
+                        review.append(dict(reason="check_bar_baseline",shape=o["shape"],axis=axis,
+                                           note="核对渲染页柱图基线。自动刻度不代表从零起，原图与工作簿未因提示修改。"))
+            small=[s for s in spans if s["size"]<13 and s["bbox"][1]<page.rect.height*.88]
+            if small:
+                review.append(dict(reason="small_type",count=len(small),min_pt=round(min(s["size"] for s in small),1),
+                                   examples=[s["text"][:50] for s in small[:3]]))
+            for i,s in enumerate(spans):
+                if (i and re.fullmatch(r"[\u4e00-\u9fff，。；！？]",s["text"].strip()) and s["size"]>=16
+                    and len(spans[i-1]["text"])>=6 and abs(s["bbox"][0]-spans[i-1]["bbox"][0])<4
+                    and 0<s["bbox"][1]-spans[i-1]["bbox"][1]<2.2*s["size"]):
+                    review.append(dict(reason="possible_orphan",text=s["text"],bbox=s["bbox"]))
+            pages.append(dict(slide=index+1,fonts=fonts,review=review))
+    return pages
 
 
 def _status(materials, slides, checks, constraints) -> str:
@@ -2197,7 +2445,13 @@ def _restore_scope(slide, materials, preserve_attribution=False):
     right=min([len(text)]+[pos for pos in separators if pos>=end])
     omitted=text[left:start]+" "+text[end:right]
     lost_source = preserve_attribution and _cited_report(text[left:right]) and not _cited_report(quote)
-    if not lost_source and not re.search(r"\b(?:no|never|not|without|neither|only|except|may|might|unless|insufficient|unlikely|inconclusive|exploratory|unrelated|restricted|limited|among|excluding|subgroup|preliminary|potentially|uncertain|cannot)\b|n’t\b|n't\b|未|无|不|非|可能|仅|只在|限于|局限|亚组|初步|尚缺|无法|探索性",omitted,re.I):
+    # A shortened extract may drop a retracted hypothesis or an explicit duration.
+    lost_boundary = re.search(
+        r"\b(?:unsupported|unconfirmed|rejected|refuted|unproven|temporary|temporarily|transient|"
+        r"short[- ]term|long[- ]term|permanent|persistent)\b|缺乏依据|证据不足|被否定|"
+        r"\b(?:simulated|simulations?|estimated|predicted|projected|modelled|modeled)\b|"
+        r"模拟|仿真|估计|估算|预测|预估|暂时|一过性|短暂|短期|长期|永久|持久", omitted, re.I)
+    if not lost_source and not lost_boundary and not re.search(r"\b(?:no|never|not|without|neither|only|except|may|might|unless|insufficient|unlikely|inconclusive|exploratory|unrelated|restricted|limited|among|excluding|subgroup|preliminary|potentially|uncertain|cannot)\b|n’t\b|n't\b|未|无|不|非|可能|仅|只在|限于|局限|亚组|初步|尚缺|无法|探索性",omitted,re.I):
         return
     restored=text[left:right].strip()
     if not restored or restored==quote:
@@ -2745,12 +2999,13 @@ def _edited_specs(prs, case, materials, edits):
             claim = next((text for text in texts if text != claim), claim)
         ev = dict(meta)
         for edit in edits:
-            if edit["op"] == "replace_figure" and edit["slide_id"] == slide.slide_id and "replacement" in edit:
+            if (edit["op"] == "replace_figure" and edit["slide_id"] == slide.slide_id
+                    and "replacement" in edit and edit.get("target") != "notes"):
                 ev["figure"] = edit["replacement"]
         if not ev.get("quote"):
             original = claim
             for edit in reversed(edits):
-                if edit.get("slide_id") == slide.slide_id and edit["op"] == "shorten":
+                if edit.get("slide_id") == slide.slide_id and edit["op"] == "shorten" and edit.get("target") != "notes":
                     original = original.replace(edit["replacement"], edit["text"], 1)
             source = next((s for s in materials["sources"] if s["kind"] == "pptx"), None)
             block = next((b for b in source["blocks"] if b["slide_id"] == slide.slide_id), None) if source else None

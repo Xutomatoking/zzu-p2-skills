@@ -9,6 +9,22 @@ description: 在需要按听众、演讲时长和页数预算安排学术汇报�
 
 **入口文件** [`p8-academic-outline/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p8-academic-outline/SKILL.md)
 
+## 最短执行路径
+
+先锁定听众、页数、主讲和问答预算。指定版式写入 `constraints.layouts`，模板写入 `constraints.template`。先交付初稿，再核验主讲与备答的边界，打开 `presenter.html` 逐页排练、查引文和备答，按实际用时重跑。只允许原图时设 `constraints.interval_chart=false`。
+
+```bash
+python3 /skills/weekly-skill/src/reproduce.py --input /input --work /app/work --out /app/output
+```
+
+先查 `result.json`、`selfcheck.json`，再逐页检查 `deck.pptx` 和 `deck.pdf`。若当前工单需要手写模型，将模型留在工作目录，按下文要求传入。不要将示例数据加入正式案件。
+
+## 先核对实际任务
+
+按实际受众与分钟数确定主线，分别检查主要结果、探索结果和适用范围的顺序。留出答疑时间，核对每页转场和提问能否由该页证据回答。在主讲与备答中都保留预测、仿真等限定词，明确哪些主张仍待实测验证。
+
+先检查原始 PPTX、论文和工单中的版式、总时间及页数约束。打开实际导出的 deck.pdf，对照 slide_evidence.json 和 result.json 的 qa.render_review 逐页检查。小字、疑似孤字、自动轴刻度属于人工复核提示。若模板要求保留原样，就在修改记录说明问题及页码，保留可编辑对象。
+
 先写出指定听众要做的决定或最可能问的问题。按主讲与问答时长排页。逐页回到原文确认数据来自本研究，尤其核查文末参考文献、附录及既往研究。打开最终 PDF 检查每个主张、讲者备注和备答依据是否在同一证据范围内。
 
 从 `case.constraints` 读取 `audience`、`duration_min` 和 `slide_count`。按听众的决定或技术问题选择主线。主报告的每一页用一句主张、一条逐字引文、讲解目的和预计问题说明为什么值得占用时间。备答内容单列，主讲分钟数仅分配给正文。
@@ -25,7 +41,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
 在 `outline.json` 中可核验主讲页的分钟数和备答的原文位置。遇到既往文献、主要结局和探索性结果并列时，逐项核对人群、比较对象和置信区间。规则按关键词粗分角色，有歧义时用 `--cim` 明确取舍。
 
-提供 `constraints.template` 时保留母版和画布，移除样页，使用空白版式。`template_report.json` 逐页记录可编辑正文、备注定位和 PDF 文本检查。使用模板时优先从最终 PPTX 经 PowerPoint 或 LibreOffice 导出，检查 template_report.json 的 render.fidelity。若为 limited_preview，简化预览无法保证母版一致，保留 partial。
+提供 `constraints.template` 时保留母版和画布，移除样页，使用命名版式和原生占位符。`template_report.json` 逐页记录可编辑正文、备注定位和 PDF 文本检查。使用模板时优先从最终 PPTX 经 PowerPoint 或 LibreOffice 导出，检查 template_report.json 的 render.fidelity。若为 limited_preview，简化预览无法保证母版一致，保留 partial。
 
 遇到零结果时，主讲保留原文对差异、显著性和适用人群的限定。图号和对应主张一同引用。排练时可直接使用 `outline.md`，正文后的主讲提示与独立备答列出问题、答复和材料定位。
 
@@ -104,3 +120,15 @@ PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF
 把先导试点、正式研究、费用和部署测算分别列入 `case.json` 的 `materials`，保留来源标题。需要正面对比时，在任务中写明主讲要比较的两项研究及其指标。分别核对比较对象、测量时段、差异和区间。不要根据试点金额推算正式支出。预算、已支付金额、实施周期和人员工时应分开解释。
 
 管理决策的对比或预算加部署任务、专业组会要求的下一步计划，可查 `outline.json` 中的 `brief_coverage.locators` 和 `unresolved`。缺金额或时间时先核对原文。组会请检查方法是否已经执行，进度、下一步与未完成事项是否分别表述。遇到同名研究、材料没有明确标识、听众要求冲突或页数过少时，先人工核对归属，再用逐页计划补充取舍。自动匹配只识别部分常用表述。
+
+## 模板中的证据与不确定性
+
+- 在 `constraints.layouts` 按页写原版式名称，末项可复用。自写页面可用 `template_layout` 指定单页版式。若没有指定名称，按正文和插图需要选择。优先填充标题、正文、图片及通用内容占位符，继承主题和版式。只有示例页已启用的同版式页脚才随页复用。未指定模板时用内置版式。
+- 在 `template_report.json` 查看 `requested_layout_used`、`required_placeholders_inherited`、`filled`、`paragraphs`、`release_issues`。查对正文实际字号、槽位索引、图片边界和最终 PDF。疑似字体替换、缺槽或版式缺失需要人工复核。
+- 模板页的精确文件与字符定位在备注和 `slide_evidence.json`。若同一来源在所选主讲页中仅有一条能核实的总体样本或适用范围限制，主要结果页可并列该原句，查看 `scope_evidence`。遇到不同研究、亚组、来源歧义或超长条件，需人工确认归属。
+- 明确报告单一差值、单位和完整跨零置信区间时，程序按原文的上下限判断区间是否跨零。在有足够空间的宽正文槽中可添加原生 XY 图，菱形是估计值，横线为报告区间，零线表示差值为零。不会据此推断等效、效应方向或另算显著性。比值、多区间混用、缺单位或重叠风险较高时不画。用 `constraints.interval_chart=false` 关闭补图。
+- 在 `interval_reading` 查原文中的值、字符范围和定位。在 `template_report.slides[].interval_chart` 核对每个 `marks` 的原值、工作簿地址、缓存及 PDF 中可见标签。图表可在 PowerPoint 中编辑。数据标签保留原文精度，修改数据后请同步校核标签和标题或重新生成。
+
+## 离线试讲与备答
+
+打开 `presenter.html`。页面缩略图、主张、出处、适用范围和讲者备注均在本地，离开网络也可使用。需要 JavaScript 才可计时、查找和切页。点击“开始排练”从第 1 页计时，逐页点击“下一页”。查备答会暂停主讲，返回后手工继续，最后一页点“结束并记录”。仅记录手动切页所花的时间，不能评价讲述好坏。浏览器刷新前将输出框内的 `rehearsal_seconds` 和 `rehearsal_sha256` 合并到原 `constraints` 并重跑。完整记录必须与主张及顺序一致。该入口只测主讲，压缩稿复测按上文的单独流程。打印时主讲和备答分区呈现，答复仅引用可按原字符范围复查的原文。

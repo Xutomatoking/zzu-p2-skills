@@ -9,6 +9,28 @@ description: Turn a source paper or figure legend into an editable relationship 
 
 **入口文件** [`p1-scientific-schematic/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p1-scientific-schematic/SKILL.md)
 
+## 读图、修订与复跑
+
+1. 先查看实际工单与材料。区分已有 SVG 的勘误、新绘图和数值更新。若没有原图修订要求，先运行下文的单命令流程，在输出目录保留首版及检查结果。确认面板、实体名称和单位后再改模型。
+2. 模块说明支持中文设备全名和明确写出的括号编号。例如“采集系统包含前置模块（PRE）、测量模块（MTR）。PRE 包含缓冲器、放大器。MTR 包含采样器、寄存器。缓冲器先于放大器。放大器先于采样器。采样器先于寄存器。采样器的采样频率为 25.00 kHz。”只有单独的先后陈述产生箭头。不能按逗号顺序推断流程。设备全名支持以系统、模块、单元、仪、器等结尾的明确名词。
+3. 当一至两层包含构成树，各子组的顺序能完整排成独立链或贯通的单链时，图中用带父名称的外框表示包含，只为原文明示的先后关系绘制箭头。没有顺序的并列成员不加箭头。检查 `qa.hierarchy_readback.rows`，每个孩子的最小外框须与直接父节点一致，每个顺序箭头须从上游边界到达下游边界。多父节点、不完整路径、复杂网络或空间不足时回到通用布局，逐组复核边界与细线。
+4. 读数取明确的单实体句，保留精度、单位与来源。查看 `work/cim.json` 的 `source`、`evidence` 和 `display_text`，比对 `provenance.json`、PDF 可复制文字与 PNG 预览。遇到 `module_record_needs_review`，请回到引文，不补猜数量或从邻近编号推断同一设备。中文全名模式的 `producer` 为 `named_modules`，会从原材料重新核验。更新依据后应改用新输入副本直接重跑。旧模型与新材料不同时自动按原件重绘并标注待复核。
+5. 若只要求改原件中的标签，用下述修订入口。提供 `constraints.canvas_px` 时，SVG 和 PDF 保留原画幅，PNG 与 TIFF 用指定的同宽高比像素，`dpi` 默认为 300。检查 `export_checks.raster_readback`。与原版比例或明确最低密度冲突时保留可核验产物，返回 partial。
+
+在包根运行 `python -B examples/check_modules.py --out ../demo-modules`。输出目录须是新路径。该教学例会更改一处延时，分别打开两版 SVG、PDF、PNG、TIFF，验证父子框、三条顺序箭头、读数及版面稳定性。
+
+## 修订原件与运行入口
+
+先按原稿逐个标记包含、先后或无方向关联。外框要包住子组，线条穿框时核对起终点，未指明方向的关系不能添加箭头。
+
+输入目录只读。原图修订优先于新建。若已有 `svg_revision`，按原工单运行。若只有 SVG 和文字勘误，把计划另存到工作目录，原图相对路径与引文文件均以输入根目录为准。使用实际文件名替换下例的 original.svg。
+
+```bash
+python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work --source-svg original.svg --revision-plan /app/work/plan.json
+```
+
+计划为 JSON 对象，`evidence` 按证据键记录 file、line（从 1 起）与完整原句 quote。每条 `edits` 用唯一 id 或 data-el 选择图元，给出 field、before、after 与 evidence 键。文字用 #text。仅修改有依据的字段。检查 edit_log.json、改后 SVG 及真实 PDF。找不到唯一原件或来源时保留未决项，不能交一张新图冒充已修订。
+
 **做什么**：`/input` 里的材料（PDF/DOCX/Markdown/CSV）→ 可编辑 SVG + 矢量 PDF + 600 dpi PNG/TIFF，
 同时给出一份「每个图元 → 原文 locator + 逐字引文」的溯源表和一份机器自检报告。
 
@@ -56,7 +78,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 | `figure.png` / `.tiff` | 600 dpi、RGB、LZW（TIFF） | 投稿与预览 |
 | `provenance.json` | 元素 → locator / quote / 是否重切通过 | 可核验性 5 分 |
 | `elements.md` | 人读的元素—证据表 | 评委快速核对 |
-| `selfcheck.json` / `.md` | 五块自检（契约/证据/模型/几何/导出） | 不许凭感觉交 |
+| `selfcheck.json` / `.md` | 六块自检（契约/证据/模型/几何/导出） | 不许凭感觉交 |
 
 ## Pipeline（每步都有可复制的命令）
 
@@ -73,7 +95,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
    按 `docs/method.md` §3 的字段写 `work/cim.json`：实体（label/kind/zone）、关系
    （src/dst/type/evidence.quote）、数值（value/unit）、未确定连接（unknown）。
-   只提交原句明确支持的主谓宾关系，按被动句的施事校正方向。实体须有名称特征且至少出现两次。
+   只提交原句明确支持的主谓宾关系，按被动句的施事校正方向。常规实体须有名称特征且至少出现两次。完整模块清单可直接声明只出现一次的成员。
    允许的机制动词见 `docs/method.md` §3。证据不足的候选保留引文，写入 `uncertainty`。
 
 3. **出图并自检**
@@ -128,7 +150,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /tmp/check --
 cat /tmp/check/selfcheck.md     # 期望 6/6 PASS
 ```
 
-自检不过不许交。五块里任何一块红，`status` 至少是 `partial`。
+自检不过不许交。六块里任何一块红，`status` 至少是 `partial`。
 
 ## 限制（如实写）
 
@@ -149,7 +171,7 @@ cat /tmp/check/selfcheck.md     # 期望 6/6 PASS
 
 收到带图层的 SVG 和勘误时，先在原图定位需改的连线、读数或图注。按材料确认流向、单位和读数精度。每次修改选择一个唯一节点，记录一个字段的旧值、新值及它的证据键。一个字段有多个匹配项或原值不符时，核对原稿版本。
 
-在 case.json 的 svg_revision 对象中写入 source 与 plan 两个相对路径；计划中的 evidence 使用 UTF-8 材料文件、从 1 起算的行号、逐字引文。图元可按 id、data-el、单一文本或标签和属性定位。路径方向的修改还须在图面确认箭头位于正确端点。两种工单均从 src/reproduce.py 进入。
+已有 case.json 时从 svg_revision 读取 source 与 plan 两个相对路径；计划中的 evidence 使用 UTF-8 材料文件、从 1 起算的行号、逐字引文。图元可按 id、data-el、单一文本或标签和属性定位。路径方向的修改还须在图面确认箭头位于正确端点。两种工单均从 src/reproduce.py 进入。
 
 本包附带换热回路原图与两处勘误，可运行以下命令检查实物。新版沿用原图的图层、尺寸与单位，edit_log.json 保存原图与输出的 SHA-256 和字段逆改核验，provenance.json 按图元列出证据。输入 PNG、截图或 PDF 时仍需按材料重建并说明重建范围。
 
@@ -177,7 +199,7 @@ python src/reproduce.py --input examples/revision --out output-revision --work w
 
 若勘误禁止移动原标注，在 plan.json 顶层设 `"lock_positions": true`。默认对带平移、正向缩放或相应对角 matrix 的嵌套组，将文字、矩形框、线段、圆及简单水平垂直路径换到根坐标核对。仅当孤立的 Arial 或 Helvetica 单行 ASCII 标签右端越界且左移后仍有空位时，反算原图层的 x，保留原组、变换、字号和纵坐标。检查 result.json 的 qa.layer_geometry 中的面板范围和估计文字框，并在 PDF 中逐项复查。若旋转、样式、歧义面板或相邻图元妨碍判定，保留原坐标并报告 layer_geometry_unverified。此时需要人工核对排版。
 
-直接修改 SVG 几何属性不予通过。数值或连接发生改变时，从原数据表和坐标尺度或连接模型重新生成，并核对关联标签。
+除受限的原有水平箭头整体反转外，不直接修改 SVG 几何属性。数值或连接发生改变时，从原数据表和坐标尺度或连接模型重新生成，并核对关联标签。
 
 ## 并列成员与先后关系
 
@@ -190,3 +212,7 @@ python src/reproduce.py --input examples/revision --out output-revision --work w
 在 numerics 中用 entity 填写实体 ID，value 用字符串保留符号和小数位，unit 保持原文大小写，source.quote 逐字引用同时写明实体和读数的句子。简单独立句如“AMP1 的延时为 4.50 ms。”可自动关联。读数和单位会显示在实体标签下方。多实体引文、条件歧义或与引文不符的读数需复查 measurement_not_grounded。没有实体归属的背景数值留在来源记录中。复杂条件、样本量或跨句引文须人工判断。
 
 对照 export_checks 中的 svg.missing_readings 和 pdf.text_token_check.missing_readings 检查源图及 PDF。另在 qa.panels 的 geometry.overlaps 核查穿框、端点过近或重合的路径。密集图仍可能出现交叉，需放大预览逐条追踪箭头、抑制端和未定关系。勘误中，根层首个覆盖整个 viewBox 的背景矩形与独立面板重合时，优先按面板核对。多个候选面板仍须人工确认。
+
+## 原图数值勘误的复核
+
+勘误的引文应包括对象名、读数和单位。检查原图与修改记录中的元素路径、旧值和新值。对于数字开头的文本，原图已有 data-subject、data-series 或明确同行同列名称时，核对能识别的对象名与读数是否相符，成功绑定会在修改项留下 reading_owner。引文来自其他行列或读数被明确否定时应回到原始记录。没有绑定记录时请单独确认对象，尤其是合并单元格、多层变换、重复数值与有歧义的对照句。不要据此改动未指定元素。

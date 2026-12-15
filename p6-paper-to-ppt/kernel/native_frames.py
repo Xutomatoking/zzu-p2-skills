@@ -110,6 +110,30 @@ def change_point(page, edit):
         raise InputIssue("constraint_conflict","该图表或工作簿无法安全修订。") from exc
 
 
+def table_link_targets(shape):
+    """Map table text anchors in document order. Never dereference an external URL."""
+    from urllib.parse import urlsplit
+    from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+    targets = []
+    for node in shape._element.xpath(".//*[@r:id or @r:embed or @r:link]"):
+        if (node.tag != qn("a:hlinkClick") or node.getparent().tag != qn("a:rPr")
+                or node.getparent().getparent().tag != qn("a:r") or node.get("action") is not None
+                or node.get(qn("r:embed")) or node.get(qn("r:link"))):
+            return None
+        try:
+            rel = shape.part.rels[node.get(qn("r:id"))]
+            if not rel.is_external or rel.reltype != RT.HYPERLINK:
+                return None
+            url = rel.target_ref
+            parts = urlsplit(url)
+            if parts.scheme not in ("https","http") or not parts.hostname or parts.username is not None:
+                return None
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return None
+        targets.append(url)
+    return targets
+
+
 def transfer(spec, slide, bodies, body, row):
     items = spec.get("data_frames",[])
     for item in items:
@@ -130,6 +154,12 @@ def transfer(spec, slide, bodies, body, row):
         nv.insert(0,deepcopy(slot._element.xpath(".//p:ph")[0]))
         if item["kind"]=="chart":
             add_chart(slide,clone,item)
+        elif item.get("table_links"):
+            from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+            anchors = [e for e in clone.iter(qn("a:hlinkClick")) if e.get(qn("r:id"))]
+            require(len(anchors)==len(item["table_links"]), "表格中的链接数量与原表不一致。")
+            for node, url in zip(anchors,item["table_links"]):
+                node.set(qn("r:id"), slide.part.relate_to(url, RT.HYPERLINK, is_external=True))
         # Reparse as a PowerPoint graphicFrame, retaining native cells and style.
         from pptx.oxml import parse_xml
         frame = parse_xml(etree.tostring(clone))
@@ -255,6 +285,66 @@ def renumber_references(prs, originals):
     return changes
 
 
+def external_text_links(slide,warn):
+    """Retain literal web URLs on a single unambiguous text run. Do not visit URLs."""
+    from urllib.parse import urlsplit
+    links=[]
+    for shape in slide.shapes:
+        if not shape.has_text_frame:
+            continue
+        for paragraph in shape.text_frame.paragraphs:
+            for run in paragraph.runs:
+                if not run._r.xpath("./a:rPr/a:hlinkClick[not(@action)]"):
+                    continue
+                try:
+                    url=run.hyperlink.address
+                    parts=urlsplit(url or "")
+                    if parts.scheme in ("https","http") and parts.hostname and not parts.username and run.text.strip():
+                        links.append(dict(text=run.text,paragraph=paragraph.text,url=url,source=shape.shape_id))
+                    else:
+                        warn("external_link_needs_review",shape=shape.name)
+                except (ValueError,KeyError,AttributeError):
+                    warn("invalid_external_text_link",shape=shape.name)
+    return links
+
+
+def _link_matches(page,link):
+    return [(shape,run) for shape in page.shapes if shape.has_text_frame
+            for p in shape.text_frame.paragraphs if p.text==link["paragraph"]
+            for run in p.runs if run.text==link["text"]]
+
+
+def _split_web_anchor(page, link):
+    """Restore a unique linked phrase inside a longer run, preserving the destination style."""
+    from copy import deepcopy
+    text=link["text"]
+    if not text.strip() or link["paragraph"].count(text)!=1:
+        return
+    owners=[p for shape in page.shapes if shape.has_text_frame
+            for p in shape.text_frame.paragraphs if p.text==link["paragraph"]]
+    if len(owners)!=1:
+        return
+    matches=[r for r in owners[0].runs if text in r.text]
+    if len(matches)!=1 or matches[0]._r.xpath(".//a:hlinkClick|.//a:hlinkMouseOver"):
+        return
+    run=matches[0]
+    before,mid,after=run.text.partition(text)
+    if not mid:
+        return
+    for part in (before,mid,after):
+        if part:
+            clone=deepcopy(run._r)
+            clone.text=part
+            run._r.addprevious(clone)
+    run._r.getparent().remove(run._r)
+
+
+def verify_text_link(page,link):
+    matches=_link_matches(page,link)
+    return (len(matches)==1 and matches[0][0].shape_id==link.get("saved_id")
+            and matches[0][1].hyperlink.address==link["url"])
+
+
 def read_navigation(slide, positions, warn):
     from pptx.enum.action import PP_ACTION
     links=[]
@@ -276,6 +366,17 @@ def read_navigation(slide, positions, warn):
 
 def restore_navigation(prs, specs, report):
     for page,spec,row in zip(prs.slides,specs,report["slides"]):
+        for link in spec.get("external_text_links",[]):
+            matches=_link_matches(page,link)
+            if not matches:
+                _split_web_anchor(page,link)
+                matches=_link_matches(page,link)
+            if len(matches)!=1 or matches[0][1].hyperlink.address:
+                row["fallbacks"].append(dict(field="external_text_links",reason="ambiguous_or_existing_link"))
+                continue
+            shape,run=matches[0]
+            run.hyperlink.address=link["url"]
+            link["saved_id"]=shape.shape_id
         links = spec.get("navigation", [])
         if not links:
             continue

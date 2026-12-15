@@ -9,6 +9,22 @@ description: 在收到现有学术 PPTX 和逐页修改要求时使用。按原�
 
 **入口文件** [`p7-academic-deck-edit/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p7-academic-deck-edit/SKILL.md)
 
+## 最短执行路径
+
+先按原始页 ID 和授权范围列工单。普通正文可用 `shorten`、`emphasis`，逐处指定 `shape` 和从 1 开始的 `paragraph`。只修改原备注时附 `target: notes`。修订原生图数据用 `chart_point`，仅当用户明确要求正值柱图从零起轴时使用 `bar_axis` 或附带 `axis`。检查 `edit_log.json` 的 `text_changes`、`axis_changes`、`slides`、`rejected`。
+
+```bash
+python3 /skills/weekly-skill/src/reproduce.py --input /input --work /app/work --out /app/output
+```
+
+先查 `result.json`、`selfcheck.json`，再逐页检查 `deck.pptx` 和 `deck.pdf`。若当前工单需要手写模型，将模型留在工作目录，按下文要求传入。不要将示例数据加入正式案件。
+
+## 先核对实际任务
+
+先锁定指定修改范围，再逐页比较原稿、输出、未改对象与备注。柱图若为自动刻度，检查渲染图的首个刻度和原工作簿。只记录潜在误读，未经授权不改坐标轴。逐句检查精简前后能否区分估算值与实测值、初步结论与正式结论。
+
+先检查原始 PPTX、论文和工单中的版式、总时间及页数约束。打开实际导出的 deck.pdf，对照 slide_evidence.json 和 result.json 的 qa.render_review 逐页检查。小字、疑似孤字、自动轴刻度属于人工复核提示。若模板要求保留原样，就在修改记录说明问题及页码，保留可编辑对象。
+
 输入目录可只放一份 PPTX 和 `task.md`，例如“把第2页的‘实验样本共120人’缩短为‘120人’，加粗第3页的‘86%’。”使用原页码和引号内的完整匹配文字。多份原稿请在 `case.json` 的 `constraints.source_deck` 中指定文件。没有独立论文时，引文只证明原稿内容，不能证明原始研究结果。
 
 自动解析支持按页缩写、加粗。遇到复杂任务，先读工作目录的 `original_pages.json`，按原页 ID、形状名及表格坐标填写编辑工单。即使页面移动，后续指令仍按同一 ID 定位。缩写会比对所在段落的阿拉伯数字、常见单位与否定词，冲突时保留该处原文，返回 `partial` 并登记 `edit_log.rejected`。这项检查不验证全部语义，仍需核对主语和比较方向。
@@ -78,3 +94,10 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 更换图号需同时给出完整旧编号和新编号。Figure 1、Figure 10、Figure 1a 是三个不同的引用。只找到编号前缀时报告 `original_reference_not_found` 或 `replacement_reference_not_found`。用同一工单更换图片及编号时，若编号未核实，两项均不执行。
 
 原生图表修订还核对类别边界。遇到 `category_not_standalone`，请确认来源是否把短名称嵌在较长类别中，例如“北站”和“西北站”。建议将每条更正独立成句，以明确的类别开头，紧接系列名称、准确数值和单位。含复杂分隔、简称或单位换算的记录需人工核对。图表点或表格的 `paper_issue` 标明未通过此项的候选引文。
+
+## 保留格式、备注和柱图刻度
+
+- `original_pages.json` 列出原稿文字、备注和图表。正文为默认目标。要缩写演讲备注第 2 段，可用 `{"op":"shorten","target":"notes","slide_id":256,"paragraph":2,"text":"本次共记录了 12 人","replacement":"共 12 人"}`。正文中的同名文字不会跟着变化。备注操作只处理已有文本。
+- 精简跨格式句子时，对齐保留下来的字符，保留相应的局部链接、上下标和强调。编辑不能跨过动态字段或手动换行。目标不唯一时按段号或表格坐标缩小范围，查看 `edit_log.rejected`。在 `text_changes` 核对段落全文和修改前后字符范围，均从 0 起算、右端不含。需要保留原稿时不要启用重排版。
+- 只在明确授权时使用 `{"op":"bar_axis","slide_id":256,"shape":"测温","before":"auto","minimum":0,"title":"晚间温度（°C）"}`。仅支持单值轴、数据非负、线性范围的普通原生条形图或柱图。显式旧下限时把 `before` 写成真实旧值。可省略标题，保留原标示。新增标题须为唯一系列名加括号单位，完整标题在独立材料中作为单独段落唯一出现，且图中没有旧轴标题。禁止从数值猜单位。
+- 同时更新读数时，给 `chart_point` 增加 `"axis":{"before":"auto","minimum":0}`。轴要求不适用会保留此项原始数据与坐标轴。无轴指令时，默认保留原轴。核对 `axis_changes` 中的旧下限、目标、出处及 `checked`，再对照 PDF 的实际起始刻度和读数。图例、表头与精度按原工单保留。

@@ -365,8 +365,80 @@ def native_text_frames(shapes):
             yield shape.name, None, shape.text_frame
 
 
-def _edit_text(slide, edit, review=None):
-    """Match once within a paragraph. Keep formatting outside the matched span."""
+def _run_spans(para):
+    """Locate actual runs in paragraph coordinates. Do not erase fields or soft breaks."""
+    offset = 0
+    runs = iter(para.runs)
+    for node in para._p:
+        if node.tag == qn("a:r"):
+            run = next(runs)
+            yield offset, run
+            offset += len(run.text)
+        elif node.tag == qn("a:br"):
+            offset += 1
+        elif node.tag == qn("a:fld"):
+            offset += len(node.findtext(qn("a:t")) or "")
+
+
+def _scientific_runs(para):
+    """Keep baseline offsets and local emphasis. Typefaces and sizes belong to the target layout."""
+    parts = []
+    for offset,run in _run_spans(para):
+        values = {k:run._r.rPr.get(k) for k in ("baseline","b","i")
+                  if run._r.rPr is not None and run._r.rPr.get(k) is not None}
+        if run.text:
+            parts.append(dict(start=offset,end=offset+len(run.text),text=run.text,attributes=values))
+    scripts = any(p["attributes"].get("baseline") not in (None,"0") for p in parts)
+    if not scripts and len({tuple(p["attributes"].items()) for p in parts})<2:
+        return []
+    return parts
+
+
+def _restore_scientific_runs(page, spec, row):
+    for item in spec.get("scientific_runs",[]):
+        found = [(shape,n,p) for shape in page.shapes if shape.has_text_frame
+                 for n,p in enumerate(shape.text_frame.paragraphs,1) if p.text==item["paragraph"]]
+        if (len(found)!=1 or "".join(s["text"] for s in item["parts"])!=item["paragraph"]
+                or found[0][2]._p.xpath("./a:br|./a:fld")):
+            row["fallbacks"].append(dict(field="scientific_runs",reason="ambiguous_or_complex_paragraph",
+                                         original_id=item["source_id"]))
+            continue
+        shape,n,para = found[0]
+        para.clear()
+        for part in item["parts"]:
+            run=para.add_run()
+            run.text=part["text"]
+            for key,value in part["attributes"].items():
+                run._r.get_or_add_rPr().set(key,value)
+        item.update(saved_id=shape.shape_id,saved_paragraph=n)
+
+
+def _aligned_runs(owners, old, new, op):
+    """Preserve local styles of unchanged text without spreading link targets."""
+    from difflib import SequenceMatcher
+    if old == new or len(set(owners)) == 1:
+        return owners if old == new else [owners[0]] * len(new)
+    linked = {run for run in set(owners) if run._r.xpath("./a:rPr/a:hlinkClick|./a:rPr/a:hlinkMouseOver")}
+    aligned = []
+    for tag, left, right, start, end in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            aligned.extend(owners[left:right])
+        elif tag != "delete":
+            candidates = owners[left:right] or owners[max(0,left-1):left+1]
+            owner = next((r for r in candidates if r not in linked), candidates[0])
+            aligned.extend([owner] * (end-start))
+    # A link and its anchor must stay together, including inside mixed-style sentences.
+    if op == "shorten":
+        for run in linked:
+            values = ["".join(ch for ch, owner in zip(text, spans) if owner is run)
+                      for text, spans in [(old, owners), (new, aligned)]]
+            if values[0] != values[1]:
+                return None
+    return aligned
+
+
+def _edit_text(slide, edit, review=None, diffs=None):
+    """Match once in one native paragraph, preserving runs, fields and local links."""
     old = edit["text"]
     if not old:
         raise InputIssue("constraint_conflict", "编辑指令必须包含待修改的文字。")
@@ -374,54 +446,90 @@ def _edit_text(slide, edit, review=None):
     if "cell" in edit and (not edit.get("shape") or not isinstance(edit["cell"], list)
                           or len(edit["cell"]) != 2 or any(type(i) is not int or i < 1 for i in edit["cell"])):
         raise InputIssue("constraint_conflict", "单元格定位需要表格名称和从 1 开始的行、列编号。")
-    for shape_name, cell, frame in native_text_frames(slide.shapes):
+    target = edit.get("target","slide")
+    if target == "notes" and review is not None:
+        if "image" in edit or "shape" in edit or "cell" in edit:
+            return "invalid_notes_target"
+        frame = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+        if frame is None:
+            return "missing_notes"
+        frames = [("notes", None, frame)]
+    elif target == "slide":
+        frames = native_text_frames(slide.shapes)
+    else:
+        raise InputIssue("constraint_conflict","未知编辑区域。")
+    if "paragraph" in edit and (type(edit["paragraph"]) is not int or edit["paragraph"] < 1):
+        raise InputIssue("constraint_conflict","段落编号从 1 开始。")
+    for shape_name, cell, frame in frames:
         if ("shape" in edit and edit["shape"] != shape_name) or ("cell" in edit and edit["cell"] != cell):
             continue
-        for para in frame.paragraphs:
-            if review is not None and edit["op"] == "replace_figure":
-                if para.text == "".join(r.text for r in para.runs):
-                    matches.extend((para, pos) for pos in review.reference_positions(para.text, old))
+        for num, para in enumerate(frame.paragraphs,1):
+            if "paragraph" in edit and num != edit["paragraph"]:
                 continue
-            pos = para.text.find(old)
-            if pos >= 0:
-                if para.text.find(old, pos + 1) >= 0 or para.text != "".join(r.text for r in para.runs):
-                    raise InputIssue("constraint_conflict", "目标文字有歧义或包含不支持的域。")
-                matches.append((para, pos))
+            if review is not None and edit["op"] == "replace_figure":
+                positions = review.reference_positions(para.text, old)
+            else:
+                pos = para.text.find(old)
+                positions = [] if pos < 0 else [pos]
+                if pos >= 0 and para.text.find(old, pos+1) >= 0:
+                    positions.append(para.text.find(old, pos+1))
+            matches.extend((para, start, shape_name, cell, num) for start in positions)
     if review is not None and edit["op"] == "replace_figure" and not matches:
         return "original_reference_not_found"
     if len(matches) != 1:
+        if review is not None:
+            return "ambiguous_text" if matches else "text_not_found"
         raise InputIssue("constraint_conflict", "目标文字必须在指定幻灯片中唯一匹配。")
-    para, start = matches[0]
+    para, start, shape_name, cell, num = matches[0]
+    before = para.text
     end = start + len(old)
+    replacement = old if edit["op"] == "emphasis" else edit["replacement"]
+    if any(c in replacement for c in "\n\v\r"):
+        return "unsupported_line_break"
+    revised = before[:start] + replacement + before[end:]
     if edit["op"] == "shorten":
         from .native_tasks import check_rewrite
-        revised = para.text[:start] + edit["replacement"] + para.text[end:]
-        reason = check_rewrite(para.text, revised)
+        reason = check_rewrite(before, revised)
         if not reason and review is not None:
-            reason = review.rewrite(para.text, revised)
+            reason = review.rewrite(before, revised)
         if reason:
             return reason
-    offset = 0
-    for run in para.runs:
-        text = run.text
-        left, right = max(start - offset, 0), min(end - offset, len(text))
-        offset += len(text)
-        if right <= left:
+    affected, owners = [], []
+    for offset, run in _run_spans(para):
+        left, right = max(start - offset, 0), min(end - offset, len(run.text))
+        if right > left:
+            affected.append((run, left, right))
+            owners.extend([run] * (right-left))
+    if len(owners) != len(old):
+        if review is not None:
+            return "crosses_field_or_break"
+        raise InputIssue("constraint_conflict", "目标文字跨越不可编辑的域或换行符。")
+    mapped = _aligned_runs(owners, old, replacement, edit["op"])
+    if mapped is None:
+        return "linked_label_changed"
+    from itertools import groupby
+    first, last = affected[0], affected[-1]
+    pieces = [(first[0], first[0].text[:first[1]], False)]
+    for run, group in groupby(zip(mapped,replacement),key=lambda pair:pair[0]):
+        pieces.append((run, "".join(letter for _, letter in group), edit["op"]=="emphasis"))
+    pieces.append((last[0],last[0].text[last[2]:],False))
+    for run, value, bold in pieces:
+        if not value:
             continue
-        # Split the run using its original XML so hyperlinks and local styles survive.
-        if edit["op"] == "emphasis":
-            middle = text[left:right]
-        else:
-            middle = edit["replacement"] if offset - len(text) + left == start else ""
-        for part, bold in [(text[:left], False), (middle, edit["op"] == "emphasis"),
-                           (text[right:], False)]:
-            if part:
-                clone = deepcopy(run._r)
-                clone.text = part
-                if bold:
-                    clone.get_or_add_rPr().set("b", "1")
-                run._r.addprevious(clone)
+        clone = deepcopy(run._r)
+        clone.text = value
+        if bold:
+            clone.get_or_add_rPr().set("b", "1")
+        first[0]._r.addprevious(clone)
+    for run, _, _ in affected:
         para._p.remove(run._r)
+    if para.text != revised:
+        raise ValueError("native paragraph diverged from requested text")
+    if diffs is not None:
+        diffs.append(dict(slide_id=slide.slide_id, target=target, shape=shape_name, cell=cell,
+                          paragraph=num, op=edit["op"], before=before, after=revised,
+                          old_range=[start,end],new_range=[start,start+len(replacement)],
+                          original_runs=len(affected), revised_runs=len(pieces)-2))
 
 
 def _pictures(shapes):
@@ -516,7 +624,7 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
     before = {sid: slide_hash(s) for sid, s in by_id.items()}
     touched = set()
     pictures = []
-    rejected, applied, points = [], [], []
+    rejected, applied, points, diffs, axes = [], [], [], [], []
     if not edits:
         raise InputIssue("missing_input:edits", "编辑现有幻灯片需要编辑指令。")
     for edit in edits:
@@ -526,6 +634,13 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
             if reason:
                 rejected.append({"edit": edit, "reason": reason})
                 continue
+        axis = None
+        if review is not None and (op=="bar_axis" or op=="chart_point" and "axis" in edit):
+            sid = edit["slide_id"]
+            axis = review.bar_axis(by_id[sid],edit) if sid in by_id else "missing_slide_id"
+            if isinstance(axis,str):
+                rejected.append({"edit":edit,"reason":axis})
+                continue
         if op == "reorder":
             order = edit["order"]
             if sorted(order) != sorted(by_id):
@@ -534,6 +649,8 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
             elements = {el.id: el for el in ids}
             for sid in order:
                 ids.append(elements[sid])
+        elif op=="bar_axis" and axis:
+            touched.add(sid)
         elif op == "chart_point":
             from .native_frames import change_point, require
             sid = edit["slide_id"]
@@ -550,7 +667,7 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
             if picture and review is None:
                 pictures.append(_replace_picture(by_id[sid], edit, asset_dir or Path(source).parent))
             if op != "replace_figure" or "text" in edit:
-                reason = _edit_text(by_id[sid], edit, review)
+                reason = _edit_text(by_id[sid], edit, review, diffs)
                 if reason:
                     rejected.append({"edit": edit, "reason": reason})
                     continue
@@ -560,6 +677,9 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
             touched.add(sid)
         else:
             raise InputIssue("constraint_conflict", "编辑指令包含不支持的操作。")
+        if axis:
+            review.apply_bar_axis(by_id[sid],axis)
+            axes.append(axis)
         applied.append(edit)
     compositions = format_edits(prs, touched) if format_edits else {}
     references = []
@@ -589,7 +709,15 @@ def edit_deck(source, destination, edits, format_edits=None, asset_dir=None, *, 
                      "composition": compositions.get(sid, "original")})
         if after != expected[sid] or (sid not in touched and after != before[sid]):
             raise ValueError(f"unexpected structural change on slide {sid}")
-    return saved, {"operations": applied, "rejected": rejected, "slides": rows, "picture_replacements": pictures, "chart_updates": points, "page_references": references,
+    for axis in axes:
+        page = next(s for s in saved.slides if s.slide_id==axis["slide_id"])
+        shape = next(s for s in page.shapes if s.shape_id==axis["shape_id"])
+        value = shape.chart.value_axis
+        axis["checked"] = value.minimum_scale==0 and (not axis["title"] or (
+            value.has_title and value.axis_title.text_frame.text==axis["title"]))
+        if not axis["checked"]:
+            raise ValueError("saved chart axis differs from requested axis")
+    return saved, {"axis_changes": axes, "text_changes": diffs, "operations": applied, "rejected": rejected, "slides": rows, "picture_replacements": pictures, "chart_updates": points, "page_references": references,
                    "hash_scope": "Canonical slide/notes XML, direct relationship IDs and types, external targets and embedded image, chart, workbook SHA-256"}
 
 
@@ -730,6 +858,215 @@ def _fallback_text(prs, slide, field, lines, row):
                              "bounds_pt": _bounds(box)})
 
 
+def _add_interval(slide,slot,interval,height,row):
+    """Editable XY series with an embedded workbook. Zero is a reference, never a measured point."""
+    from pptx.chart.data import XyChartData
+    from pptx.enum.chart import XL_CHART_TYPE,XL_LABEL_POSITION,XL_MARKER_STYLE
+    lo,mid,hi = (float(interval[k].replace("−","-")) for k in ("lower","estimate","upper"))
+    data = XyChartData()
+    for label,points in [("Zero reference",[(0,-.53),(0,.53)]),
+                         (interval["confidence"]+" CI",[(lo,0),(hi,0)]),
+                         ("Estimate",[(mid,0)])]:
+        series = data.add_series(label)
+        for point in points:
+            series.add_data_point(*point)
+    shape = slide.shapes.add_chart(XL_CHART_TYPE.XY_SCATTER_LINES,slot.left,
+        slot.top+slot.height-Pt(height),slot.width,Pt(height),data)
+    shape.name = "Confidence interval"
+    chart = shape.chart
+    chart.has_legend = False
+    chart.has_title = True
+    heading = chart.chart_title.text_frame
+    heading.text = interval["axis_caption"]
+    heading.paragraphs[0].runs[0].font.size = Pt(16)
+    for i,axis in enumerate(chart.part._element.xpath(".//c:valAx")):
+        axis.xpath("c:delete")[0].set("val","1")
+        for grid in axis.xpath("c:majorGridlines"):
+            axis.remove(grid)
+        scale = axis.xpath("c:scaling")[0]
+        left,right = (lo-.17*(hi-lo),hi+.17*(hi-lo)) if not i else (-1,1)
+        for label,value in (("max",right),("min",left)):
+            etree.SubElement(scale,qn("c:"+label),val=str(value))
+    labels = [[interval["zero_label"]],[interval["lower"],interval["upper"]],[interval["estimate"]+" "+interval["unit"]]]
+    for i,series in enumerate(chart.series):
+        style = MSO_THEME_COLOR.ACCENT_1 if i else MSO_THEME_COLOR.TEXT_1
+        series.marker.style = [XL_MARKER_STYLE.NONE,XL_MARKER_STYLE.CIRCLE,XL_MARKER_STYLE.DIAMOND][i]
+        if i:
+            series.marker.size = 9 if i==1 else 14
+            series.marker.format.fill.solid()
+            series.marker.format.fill.fore_color.theme_color = style
+            series.marker.format.line.color.theme_color = style
+        if i!=2:
+            series.format.line.width = Pt(1.5 if not i else 3.5)
+            series.format.line.color.theme_color = style
+        for j,text in enumerate(labels[i]):
+            label = series.points[j].data_label
+            label.position = XL_LABEL_POSITION.ABOVE if i==2 else XL_LABEL_POSITION.BELOW
+            frame = label.text_frame
+            frame.text = text
+            font = frame.paragraphs[0].runs[0].font
+            font.size = Pt((15,17,19)[i])
+            font.bold = i==2
+            font.color.theme_color = MSO_THEME_COLOR.TEXT_1
+    row["interval_chart"] = dict(shape_id=shape.shape_id,slot=slot.placeholder_format.idx,
+        bounds_pt=_bounds(shape),label_source="verbatim_values",source=interval,
+        chart_sha256=hashlib.sha256(chart.part.blob).hexdigest(),
+        workbook_sha256=hashlib.sha256(chart.part.chart_workbook.xlsx_part.blob).hexdigest())
+
+
+def _fit_talk(slot, plan, row):
+    """Fit complete native paragraphs. Theme typefaces, colours and slot geometry stay live."""
+    if not slot.width or not slot.height:
+        return
+    tf = slot.text_frame
+    paras = list(tf.paragraphs)
+    width = slot.width.pt - tf.margin_left.pt - tf.margin_right.pt
+    height = slot.height.pt - tf.margin_top.pt - tf.margin_bottom.pt
+    if width<=0 or height<=0:
+        return
+    base = slot.part.slide.slide_layout
+    local = base.placeholders.get(idx=slot.placeholder_format.idx)
+    levels = (local._element.xpath("./p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr/@sz") if local is not None else [])
+    levels = levels or base.slide_master._element.xpath("./p:txStyles/p:bodyStyle/a:lvl1pPr/a:defRPr/@sz")
+    inherited = int(levels[0])/100 if levels else 24
+    def line_count(text, size):
+        count, used = 1,0
+        for word in re.findall(r"[A-Za-z0-9.%-]+|.", text):
+            length = size*sum(1.03 if unicodedata.east_asian_width(ch) in "WF" else
+                              .31 if ch in " .,:!il" else .62 for ch in word)
+            if used and used+length>width:
+                count += 1
+                used = 0
+            used += length
+        return count
+    size = inherited
+    ci = plan.get("interval")
+    graph = bool(ci and ci.get("chart_safe") and width>=470 and height>=295 and
+                 len(paras)==len(plan["body"]) and slot.placeholder_format.type in (PH.BODY,PH.OBJECT))
+    band = min(168,max(152,round(height*.46))) if graph else 0
+    while True:
+        sizes = [min(size,16) if p.text==plan["caption"] else min(size,22)
+                 if p.text==plan["emphasis"] else size for p in paras]
+        reserve = sum(line_count(p.text,pt)*pt*1.36 for p,pt in zip(paras,sizes))
+        if reserve + 16*(len(paras)-1)<=height-band-8 or size<=16:
+            break
+        if band and size<=20:
+            band = 0
+            size = inherited
+            continue
+        size = max(16,size-1)
+    if reserve>height:
+        row["fallbacks"].append(dict(field="body",reason="estimated_overflow",idx=slot.placeholder_format.idx))
+    if band and reserve+16*(len(paras)-1)<=height-band-8:
+        tf.margin_bottom = Pt(band+8)
+        _add_interval(slot.part.slide,slot,ci,band,row)
+    if height>=145:
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    for n,(paragraph,point) in enumerate(zip(paras,sizes)):
+        attrs = paragraph._p.get_or_add_pPr()
+        attrs.set("marL","0")
+        attrs.set("indent","0")
+        # Claims and source labels are separate paragraphs, not a list of equivalent facts.
+        bullet = etree.Element(qn("a:buNone"))
+        attrs.insert_element_before(bullet,"a:tabLst","a:defRPr","a:extLst")
+        paragraph.space_before = Pt(0 if n==0 else 16)
+        paragraph.space_after = Pt(0)
+        if point != inherited:
+            paragraph.font.size = Pt(point)
+        if paragraph.text==plan["emphasis"]:
+            paragraph.font.bold = True
+            if ci:
+                paragraph.space_before = Pt(20)
+    row.setdefault("paragraphs",[]).extend(
+        dict(idx=slot.placeholder_format.idx,paragraph=n,text=p.text,size_pt=pt,
+             role=("qualification" if p.text==plan["emphasis"]
+                   else "caption" if p.text==plan["caption"] else "claim" if p.text==plan["body"][0] else "detail"))
+        for n,(p,pt) in enumerate(zip(paras,sizes),1))
+
+
+def _place_picture(slide, slot, image, row, free=None):
+    """A content placeholder can hold a native picture. Preserve its p:ph link and full image."""
+    x,y,w,h = free or (slot.left,slot.top,slot.width,slot.height)
+    if None in (x,y) or not w or not h:
+        row["fallbacks"].append(dict(field="image",reason="missing_content_slot",shape=image.get("name")))
+        return
+    idx = slot.placeholder_format.idx if slot is not None else None
+    slot_bounds = [round(int(v)/12700,2) for v in (x,y,w,h)]
+    scale = min(w/image["width"], h/image["height"])
+    pw,ph = round(image["width"]*scale), round(image["height"]*scale)
+    left,top = x+(w-pw)//2,y+(h-ph)//2
+    if slot is None:
+        pic = slide.shapes.add_picture(image["src"],left,top,pw,ph)
+        row["fallbacks"].append(dict(field="image",reason="no_picture_placeholder",
+                                     bounds_pt=slot_bounds,original_id=image.get("shape_id")))
+    elif slot.placeholder_format.type==PH.PICTURE:
+        pic = slot.insert_picture(image["src"])
+        pic.left,pic.top,pic.width,pic.height = left,top,pw,ph
+        pic.crop_left = pic.crop_right = pic.crop_top = pic.crop_bottom = 0
+    else:
+        pic = slide.shapes.add_picture(image["src"],left,top,pw,ph)
+        ph = deepcopy(slot._element.xpath(".//p:ph")[0])
+        pic._element.xpath("./p:nvPicPr/p:nvPr")[0].insert(0,ph)
+        slide.shapes._spTree.replace(slot._element,pic._element)
+    if image.get("name"):
+        pic.name = image["name"]
+    if image.get("alt"):
+        pic._element.xpath("./p:nvPicPr/p:cNvPr")[0].set("descr",image["alt"])
+    row["filled"].append(dict(idx=idx,field="image",shape_id=pic.shape_id,original_id=image.get("shape_id"),
+                              name=pic.name,bounds_pt=_bounds(pic),slot_bounds_pt=slot_bounds,fit="contain"))
+
+
+def _arrange_pictures(prs,slide,slots,bodies,images,body,data_slots,row):
+    dedicated = [s for s in slots if s.placeholder_format.type==PH.PICTURE]
+    objects = [s for s in bodies if s.placeholder_format.type==PH.OBJECT]
+    spare = min(len(objects),max(0,len(bodies)-int(bool(body))-data_slots))
+    reserve = min(spare,max(0,len(images)-len(dedicated)))
+    pictures = dedicated[:len(images)]
+    if reserve:
+        for slot in objects[-reserve:]:
+            pictures.append(slot)
+            bodies.remove(slot)
+    pictures.sort(key=lambda s:(s.left or 0,s.top or 0))
+    if len(pictures)>=len(images):
+        for slot,image in zip(pictures,images):
+            _place_picture(slide,slot,image,row)
+        return
+    # A required layout can have fewer slots than figures. Keep all originals editable,
+    # split the final available rectangle and mark the departure from the requested slots.
+    if pictures:
+        last = pictures.pop()
+        area = (last.left,last.top,last.width,last.height)
+        slide.shapes._spTree.remove(last._element)
+    elif body and bodies and all((bodies[0].width,bodies[0].height)):
+        first = bodies[0]
+        x,y,w,h = first.left,first.top,first.width,first.height
+        if w >= h*1.5 and len(images)==1:
+            first.width = int(.49*w)
+            area = (x+w-first.width,y,first.width,h)
+        else:
+            first.height = int(.48*h)
+            area = (x,y+h-first.height,w,first.height)
+        row.setdefault("adjustments",[]).append(dict(idx=first.placeholder_format.idx,
+            reason="shared_content_area",old_bounds_pt=[round(int(v)/12700,2) for v in (x,y,w,h)],
+            new_bounds_pt=_bounds(first)))
+    else:
+        area = tuple(map(_emu,_fallback_area(prs,slide,"image")))
+    for slot,image in zip(pictures,images):
+        _place_picture(slide,slot,image,row)
+    remaining = images[len(pictures):]
+    x,y,w,h = area
+    if None in (x,y) or not w or not h:
+        row["fallbacks"].append(dict(field="image",reason="missing_content_slot"))
+        return
+    from math import ceil,sqrt
+    cols = min(len(remaining),max(1,round(sqrt(len(remaining)*w/h))))
+    rows = ceil(len(remaining)/cols)
+    dw,dh = w//cols,h//rows
+    for n, image in enumerate(remaining):
+        box = (x+dw*(n%cols),y+dh*(n//cols),round(dw*.98),round(dh*.98))
+        _place_picture(slide,None,image,row,free=box)
+
+
 def adapt_template(source, destination, slides, layout_names, content, *, use_hans=False):
     prs = _open_template(source, {"canvas": {"w": 960, "h": 540}})
     template_footers = {}
@@ -754,13 +1091,26 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
         requested = spec.get("layout") or (layout_names[min(i, len(layout_names)-1)]
                                             if layout_names else None)
         title, body, image = content(spec)
+        images = image if isinstance(image,list) else ([image] if image else [])
         def rank(layout):
             types = [p.placeholder_format.type for p in layout.placeholders]
             bodies = sum(t in body_types for t in types)
             if spec.get("kind") == "cover":
                 return (PH.CENTER_TITLE in types, PH.SUBTITLE in types, any(t in title_types for t in types))
-            return (any(t in title_types for t in types), PH.PICTURE in types if image else True,
-                    bool(bodies), -abs(bodies - max(1, len(body)+len(spec.get("data_frames", [])))), PH.SUBTITLE not in types)
+            if images:
+                n = len(images)
+                objects = types.count(PH.OBJECT)
+                pictures = types.count(PH.PICTURE)
+                required = int(bool(body))+len(spec.get("data_frames",[]))
+                fits = pictures+objects>=n and bodies>=required+max(0,n-pictures)
+                # Dense paper captions need more room than a thin caption band.
+                roomy = (not spec.get("_talk") or not body or any(
+                    p.placeholder_format.type in body_types and (p.height or 0)>=prs.slide_height*.35
+                    for p in layout.placeholders))
+                return (any(t in title_types for t in types),fits,roomy,min(n,pictures),
+                        -abs(bodies+min(n,pictures)-required-n))
+            return (any(t in title_types for t in types), True,
+                    bool(bodies), -abs(bodies - (1 if spec.get("_talk") else max(1, len(body)+len(spec.get("data_frames", []))))), PH.SUBTITLE not in types)
         layout = next((l for l in layouts if l.name == requested), None) or max(layouts, key=rank)
         slide = prs.slides.add_slide(layout)
         row = {"slide": i + 1, "requested_layout": requested, "layout": layout.name, "role": spec.get("kind"),
@@ -793,34 +1143,8 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
             _fill_slot(titles[0], [title], "title", row, use_hans)
         else:
             _fallback_text(prs, slide, "title", [title], row)
-        if image:
-            pictures = [s for s in slots if s.placeholder_format.type == PH.PICTURE]
-            if pictures:
-                slot = pictures[0]
-                x, y, w, h = slot.left, slot.top, slot.width, slot.height
-                slot_bounds = _bounds(slot)
-                pic = slot.insert_picture(image["src"])
-                # PowerPoint normally fills this placeholder by cropping the figure.
-                # Fit the complete paper graphic, including axis labels and legends.
-                if any((pic.crop_left, pic.crop_right, pic.crop_top, pic.crop_bottom)):
-                    scale = min(w/image["width"], h/image["height"])
-                    pw, ph = round(image["width"]*scale), round(image["height"]*scale)
-                    pic.left, pic.top = x+(w-pw)//2, y+(h-ph)//2
-                    pic.width, pic.height = pw, ph
-                    pic.crop_left = pic.crop_right = pic.crop_top = pic.crop_bottom = 0
-                row["filled"].append({"idx": pic.placeholder_format.idx, "field": "image",
-                                      "name": pic.name, "bounds_pt": _bounds(pic),
-                                      "slot_bounds_pt": slot_bounds, "fit": "contain"})
-            else:
-                # Reserve a content slot for an uncropped figure when available.
-                slot = bodies.pop() if bodies else None
-                bounds = _bounds(slot) if slot is not None else _fallback_area(prs, slide, "image")
-                x, y, width, height = bounds
-                scale = min(width/image["width"], height/image["height"])
-                pw, ph = image["width"]*scale, image["height"]*scale
-                slide.shapes.add_picture(image["src"], *map(_emu, (x+(width-pw)/2, y+(height-ph)/2, pw, ph)))
-                row["fallbacks"].append({"field": "image", "reason": "no_picture_placeholder",
-                                         "bounds_pt": bounds})
+        if images:
+            _arrange_pictures(prs,slide,slots,bodies,images,body,len(spec.get("data_frames",[])),row)
         if spec.get("data_frames"):
             from .native_frames import transfer
             transfer(spec, slide, bodies, body, row)
@@ -829,6 +1153,8 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
                 # The last available slot holds the remaining paragraphs.
                 group = body[j:] if j == len(bodies)-1 else [body[j]]
                 _fill_slot(slot, group, "body", row, use_hans)
+                if spec.get("_talk"):
+                    _fit_talk(slot,spec["_talk"],row)
         elif body:
             _fallback_text(prs, slide, "body", body, row)
         used = {entry["idx"] for entry in row["filled"]}
@@ -836,6 +1162,7 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
             if slot.placeholder_format.idx not in used:
                 row["skipped"].append({"idx": slot.placeholder_format.idx, "name": slot.name,
                                        "reason": "no_matching_content"})
+        _restore_scientific_runs(slide,spec,row)
         write_notes(slide, spec["notes"], spec)
         report["slides"].append(row)
     from .native_frames import restore_navigation

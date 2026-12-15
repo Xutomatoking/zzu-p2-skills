@@ -102,6 +102,36 @@ def check_marker_targets(tree):
                     raise ValueError(f"Arrowhead reference #{target} requires one SVG marker")
 
 
+def _check_cut(context, start, end, text):
+    """Check both line→quote and quote→label boundaries before normalizing whitespace."""
+    left, right = context[:start], context[end:]
+    clean = text.strip()
+    if re.match(r"[+−-]?(?:\d|\.\d)",clean) and re.search(
+            r"(?:\b(?:about|roughly|around|approximately|at least|at most|more than|less than|"
+            r"no more than|no less than|up to)|约为|大约|约|至少|至多|不超过|不低于|不高于|超过|低于|高于)\s*$",left,re.I):
+        raise ValueError("A numeric label must retain the original estimate or limit")
+    if re.match(r"\d", clean):
+        if re.search(r"(?:[+−-]|[<>≤≥≈~]|[±]|[0-9][.,]?)\s*$", left) and (
+                not left.endswith((" ", "\t")) or re.search(r"[+−<>≤≥≈~±-]\s*$",left)):
+            raise ValueError("Numeric evidence excludes a sign, bound or leading digits")
+    if re.search(r"\d$",clean) and re.match(
+            r"(?:[0-9]|[.,][0-9]|[eE][+−-]?\d|\s*[×x]\s*10(?:\s*\^|[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻])|\s*[%‰°])",right):
+        raise ValueError("Numeric evidence excludes precision, exponent or unit")
+    if (re.search(r"\d\s*[a-zA-ZμΩ°℃%²³]+$", clean)
+            and re.match(r"\s+(?:mm|cm|km|m|s|ms|min|h|kg|g|K|mol|L|Pa|Hz|W|A|V)(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^?[−+-]\d+)",right)):
+        raise ValueError("Source quantity includes a second unit factor with an exponent")
+    if re.search(r"\d\s*[A-Za-zμΩ°℃%²³]+$",clean) and re.match(
+            r"(?:[A-Za-z²³⁻¹]|\s*[/·]\s*[A-Za-zμΩ]|\s*\^\s*[−-]?\d)",right):
+        raise ValueError("Numeric evidence ends inside a compound unit")
+    if (len(clean.split())>1 or re.search(r"[\u4e00-\u9fff]{3}",clean)) and not re.match(r"[+−-]?\d",clean):
+        if re.search(r"(?:\b(?:no (?:clear |direct |statistically significant )?evidence (?:of|for|that)|"
+                     r"no (?:confirmed |statistically significant )?|not (?:a |an )?|without (?:a |an )?|"
+                     r"(?:potential|possible|hypothetical|suspected|unconfirmed) )\s*(?:an? )?|"
+                     r"(?:尚未|未能|没有|未|不能|无法|未曾)(?:证实|证明|确认|观察到|发现|检测到|显示|支持)|"
+                     r"可能存在|可能发生|可能出现)\s*$",left.rstrip()+" ",re.I):
+            raise ValueError("A shortened label must retain the source qualifier")
+
+
 def verify_evidence(reference, material_dir):
     rel = Path(reference["file"])
     path = (material_dir / rel).resolve()
@@ -116,8 +146,82 @@ def verify_evidence(reference, material_dir):
     start = lines[line - 1].find(quote)
     if start < 0:
         raise ValueError(f"Quote differs from {rel}:{line}")
+    context = lines[line-1]
+    if context.count(quote)>1:
+        raise ValueError("Ambiguous quote on the selected line. Include distinguishing context.")
+    _check_cut(context,start,start+len(quote),quote)
+    prefix = context[:start].rstrip()
+    if re.search(r"(?:\b(?:no|not|never|without|neither|non[- ]?|no significant|no statistically significant)|并非|没有|未发现|不支持|未见|未|无|不)$",prefix,re.I):
+        raise ValueError("Evidence begins immediately after a negation. Cite the complete statement.")
     return dict(reference, sha256=hashlib.sha256(raw).hexdigest(), char_start=start,
                 char_end=start+len(quote), checked=True)
+
+
+
+def reading_owner(node, edit, ref, directory):
+    """Check numeric text against its original labelled row or column, before any edit."""
+    value = (edit.get("after") or "").strip()
+    if edit.get("field") != "#text" or not re.match(r"^[+−-]?(?:\d|\.\d)", value):
+        return None
+    context = (directory / ref["file"]).read_text("utf-8-sig").splitlines()[ref["line"] - 1]
+    rx = r"\s+".join(map(re.escape, value.split()))
+    rx = re.sub(r"(?<=\d)\\s\+", lambda m: r"\s*", rx)
+    spans = list(re.finditer(r"(?<![A-Za-z0-9.+−-])" + rx +
+                             r"(?![A-Za-z0-9%²³/]|[.,]\d)", ref["quote"]))
+    if not spans:
+        return None
+    # Prefer explicit identifiers. A geometric label must occur in a parallel set
+    # with an unambiguous shared x or y coordinate and matching SVG transforms.
+    parent = node.getparent()
+    labels = []
+    for sibling in parent:
+        if (sibling is node or not isinstance(sibling.tag,str) or
+                etree.QName(sibling).localname!="text" or
+                sibling.get("transform")!=node.get("transform")):
+            continue
+        label="".join(sibling.itertext()).strip()
+        if 1<len(label)<=52 and not re.match(r"^[+−-]?(?:\d|\.\d)",label):
+            labels.append((sibling,label))
+    owner = (node.get("data-subject") or node.get("data-series") or "").strip()
+    origin = "attribute"
+    if not owner:
+        for key,other in (("x","y"),("y","x")):
+            if node.get(key) is None:
+                continue
+            aligned=[]
+            for candidate,name in labels:
+                if candidate.get(key)!=node.get(key) or not candidate.get(other):
+                    continue
+                peers=[text for el,text in labels if el.get(other)==candidate.get(other)
+                       and el.get(key) and el.get(key)!=candidate.get(key)]
+                if peers and name not in peers:
+                    aligned.append((name,peers))
+            if len(aligned)==1:
+                owner,peers=aligned[0]
+                labels=[(el,text) for el,text in labels if text in peers]
+                origin="aligned_"+key
+                break
+    def token(name):
+        return r"(?<![A-Za-z0-9_])"+re.escape(name)+r"(?![A-Za-z0-9_])"
+    named=[]
+    if owner:
+        names={owner}|{name for _,name in labels}
+        named=list(re.finditer("|".join(token(n) for n in sorted(names,key=lambda n:(-len(n),n))),context,re.I))
+    found=[]
+    for span in spans:
+        pos=ref["char_start"]+span.start()
+        _check_cut(context,pos,ref["char_start"]+span.end(),span[0])
+        boundary=max((m.end() for m in re.finditer(r"[，,、;；。!?！？]|\.(?=\s)|\b(?:but|whereas|instead)\b|而是|但是",context[:pos],re.I)),default=0)
+        clause=context[boundary:pos]
+        if re.search(r"(?:\b(?:not|never|no|without|neither|isn't|wasn't|didn't)\b|并非|不是|未记录|未测得|未显示|未达到|不为|没有|不等于|非为)[^\d,，;；。]{0,48}$",clause,re.I):
+            raise ValueError("The cited reading is negated. Check the complete source sentence.")
+        prior=[m for m in named if boundary<=m.start()<pos]
+        if prior:
+            actual=prior[-1].group()
+            if actual.casefold()!=owner.casefold():
+                raise ValueError("The source reading names a different row or column: "+actual+" / "+owner)
+            found.append(dict(subject=owner,binding=origin,source_offset=pos))
+    return found[0] if len(found)==1 else None
 
 
 def verify_replacement(edit, ref):
@@ -151,12 +255,20 @@ def verify_replacement(edit, ref):
     pattern = r"\s+".join(map(re.escape, text.strip().split()))
     if re.search(r"\d", text):
         pattern = re.sub(r"(?<=\d)\\s\+", lambda m: r"\s*", pattern)
-    if not re.search(r"(?<![A-Za-z0-9.+−-])" + pattern +
-                     r"(?![A-Za-z0-9%²³/]|[.,]\d)", ref["quote"]):
+    whole = list(re.finditer(r"(?<![A-Za-z0-9.+−-])" + pattern +
+                             r"(?![A-Za-z0-9%²³/]|[.,]\d)",ref["quote"]))
+    if not whole:
         raise ValueError(f"Replacement {text!r} is not supported by {ref['file']}:{ref['line']}")
+    for match in whole:
+        _check_cut(ref["quote"],match.start(),match.end(),match[0])
     if re.fullmatch(r"[+−-]?(?:\d+(?:\.\d*)?|\.\d+)", text.strip()) and re.search(
             r"\d\s*(?:°|%|[a-zA-Z])", edit.get("before") or ""):
         raise ValueError("The old reading carries a unit. Preserve the unit in the replacement")
+    if len(text.split())>1 or re.search(r"[\u4e00-\u9fff]{3}",text):
+        matches=list(re.finditer(pattern,ref["quote"]))
+        if matches and all(re.search(r"(?:\b(?:no|not|never|without|neither)|并非|没有|未见|未|不|无)\s*$",
+                                     ref["quote"][:m.start()],re.I) for m in matches):
+            raise ValueError("The requested label omits a negation from the source")
     return "replacement_in_quote"
 
 
@@ -407,7 +519,7 @@ def fit_label(tree, node):
 
 
 def _abstract_export(svg, constraints, dpi):
-    """Preserve the original SVG/PDF page, rasterize a separate P5 pixel target."""
+    """Preserve the original SVG/PDF page, rasterize a separate pixel target."""
     import pymupdf
     from PIL import Image
 
@@ -438,6 +550,49 @@ def _abstract_export(svg, constraints, dpi):
     return checks
 
 
+def _horizontal_endpoints(tree,node,quote):
+    """Approve a reversed straight arrow only between two uniquely named original boxes."""
+    if not node.get("marker-end") or node.get("marker-start") or tree.xpath("//*[@transform or @style]|//*[local-name()='style']"):
+        return None
+    if re.search(r"\b(?:not|never|may|might|could|unless|if|no)\b|不|未|可能|[?？]",quote,re.I):
+        return None
+    loc=re.fullmatch(r"M\s*(-?[\d.]+)\s+(-?[\d.]+)\s*H\s*(-?[\d.]+)",node.get("d",""))
+    if not loc:
+        return None
+    x,y,u=map(float,loc.groups())
+    right=u>x
+    hits=[[],[]]
+    boxes=tree.xpath("//*[local-name()='rect' and @x and @y and @width and @height]")
+    if any(r.get("id")==node.get("id") and r!=node for r in tree.xpath("//*[@id]")):
+        return None
+    for rect in boxes:
+        try:a,b,w,h=[float(rect.get(k)) for k in ("x","y","width","height")]
+        except ValueError:return None
+        if not b<=y<=b+h:
+            continue
+        for j,gap in enumerate((x-a-w if right else a-x,a-u if right else u-a-w)):
+            if not 0<=gap<=min(w*.25,h*.25):
+                continue
+            names=[]
+            for label in rect.getparent().xpath("./*[local-name()='text' and @x and @y and not(*)]"):
+                try:lx,ly=float(label.get("x")),float(label.get("y"))
+                except ValueError:continue
+                if a<=lx<a+w and b<ly<=b+h and (label.text or "").strip():
+                    names.append(label.text.strip())
+            hits[j].append(names)
+    if any(len(side)!=1 for side in hits):
+        return None
+    matches=[]
+    for lhs in hits[0][0]:
+        for rhs in hits[1][0]:
+            if lhs.casefold()==rhs.casefold():
+                continue
+            expr=r"\bfrom\s+(?:the\s+)?"+re.escape(lhs)+r"\s+to\s+(?:the\s+)?"+re.escape(rhs)+r"(?![\w-])"
+            if len(re.findall(expr,quote,re.I))==1:
+                matches.append(dict(source=lhs,target=rhs,start=[x,y],end=[u,y]))
+    return matches[0] if len(matches)==1 else None
+
+
 def revise(args, case):
     if args.source.resolve().parent == args.out.resolve() or args.plan.resolve().parent == args.out.resolve():
         raise ValueError("Keep the revision output separate from original input files")
@@ -455,7 +610,9 @@ def revise(args, case):
     # All selectors identify the supplied original. Resolve them before edits
     # so swapping two labels or renaming an ID does not retarget a later edit.
     selected = [(edit, element(tree, edit)) for edit in plan["edits"]]
-    for edit, node in selected:
+    bindings = [reading_owner(n, e, evidence.get(e.get("evidence"),{}), args.plan.parent)
+                if e.get("evidence") in evidence else None for e,n in selected]
+    for (edit, node),binding in zip(selected,bindings):
         field = edit["field"]
         old, new = edit["before"], edit["after"]
         if (node, field) in touched or edit.get("evidence") not in evidence:
@@ -470,6 +627,16 @@ def revise(args, case):
         changes.append((node, field, old))
         mapped.append(dict(edit, element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
                            verification=check))
+        if binding:
+            mapped[-1]["reading_owner"] = binding
+    for (edit,node),row in zip(selected,mapped):
+        if row["verification"]=="reversed_line_requires_review" and not any(
+                other["field"] in ("#text","marker-end","marker-start") and
+                (other["field"]!="#text" or other["after"] in row["source"]["quote"])
+                for other in mapped):
+            bound=_horizontal_endpoints(tree,node,row["source"]["quote"])
+            if bound:
+                row.update(verification="named_endpoints_and_direction",endpoint_binding=bound)
     geometry, pending = [], []
     for edit,node in selected:
         if edit["field"] != "#text" or etree.QName(node).localname not in {"text","tspan"}:
@@ -495,6 +662,24 @@ def revise(args, case):
     validate_svg(tree)
     check_marker_targets(tree)
     amended = etree.tostring(tree, encoding="UTF-8", xml_declaration=True)
+    # Verify the actual serialized SVG as well as the working copy. Reversing an
+    # in-memory operation alone does not establish what the user received.
+    saved = etree.parse(io.BytesIO(amended), etree.XMLParser(resolve_entities=False,no_network=True))
+    restored = list(saved.iter())
+    originals = list(tree.iter())
+    if len(restored)!=len(originals):
+        raise ValueError("SVG element count changed")
+    for (node,field,old),row in reversed(list(zip(changes,mapped))):
+        index = originals.index(node)
+        copy = restored[index]
+        got = copy.text if field=="#text" else copy.get(field)
+        if copy.tag!=node.tag or got!=row["after"]:
+            raise ValueError("Serialized SVG does not match requested replacement")
+        row["serialized_index"]=index
+        row["readback"]=got
+        assign(copy,field,old)
+    if canonical(saved)!=before:
+        raise ValueError("Serialized SVG differs beyond declared edits")
     for node, field, old in reversed(changes):
         assign(node, field, old)
     if canonical(tree) != before:
@@ -507,7 +692,7 @@ def revise(args, case):
         try:
             constraints = case.get("constraints") or {}
             if ("canvas_px" in constraints and
-                    (PACKAGE_DIR / "profiles" / "p5_graphical_abstract.json").is_file()):
+                    any((PACKAGE_DIR / "profiles" / name).is_file() for name in ("p5_graphical_abstract.json","p3_pathway.json"))):
                 dpi = args.dpi if "min_dpi" in constraints or "dpi" in constraints else 300
                 checks = _abstract_export(stage / "figure.svg", constraints, dpi)
             else:
@@ -525,7 +710,9 @@ def revise(args, case):
                 (stage / ("figure" + suffix)).unlink(missing_ok=True)
         audit = dict(source=args.source.name, source_sha256=hashlib.sha256(original).hexdigest(),
                      output_sha256=hashlib.sha256(amended).hexdigest(), unchanged_after_reversal=True,
-                     edits=mapped)
+                     plan_sha256=hashlib.sha256(args.plan.read_bytes()).hexdigest(),
+                     restored_c14n_sha256=hashlib.sha256(before).hexdigest(),
+                     serialized_verified=True, edits=mapped)
         dump(stage / "edit_log.json", audit)
         dump(stage / "provenance.json", {"edits": mapped, "evidence": evidence})
         unknown = [dict(id=key, **source) for key, source in evidence.items()
@@ -575,6 +762,7 @@ def revise(args, case):
 
 
 def run_case(case, input_dir, out_dir, stage="auto"):
+    from kernel.reliability import resolve_dpi, InputIssue
     base = Path(input_dir).resolve()
     out = Path(out_dir)
     if out.resolve() == base:
@@ -585,11 +773,15 @@ def run_case(case, input_dir, out_dir, stage="auto"):
         paths = [(base / request[key]).resolve() for key in ("source", "plan")]
         if not all(path.is_relative_to(base) and path.is_file() for path in paths):
             raise ValueError("Both SVG and edit plan must exist under the input directory")
-        dpi = (case.get("constraints") or {}).get("min_dpi", (case.get("constraints") or {}).get("dpi", 600))
+        constraints = case.get("constraints") or {}
+        default = 72 if "min_dpi" in constraints else 600
+        dpi = resolve_dpi(constraints,default,1200,72)
         if stage != "prepare":
             return revise(SimpleNamespace(source=paths[0], plan=paths[1], out=out, dpi=int(dpi)), case)
         status, code, reason = "prepared", None, "已定位原稿与修订计划，正式构建时核对引文与旧值。"
-    except (ValueError, KeyError, TypeError, OSError, etree.Error) as exc:
+    except InputIssue as exc:
+        status, code, reason = "failed", exc.code, str(exc)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError, etree.Error) as exc:
         status, code, reason = "failed", "parse_error:svg", str(exc)
     result = {"case_id": case.get("case_id") or "unknown", "workflow": "svg_revision",
               "status": status, "reason_code": code, "reason": reason,

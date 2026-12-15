@@ -18,6 +18,7 @@ from lxml import etree
 import pymupdf
 
 import edit_svg as editor
+import print_revision
 from figure_exports import export, paper_size, vector_pdf
 from footprint import requested_dpi, read_png
 from kernel.reliability import InputIssue
@@ -227,11 +228,12 @@ def _amend(original, plan, material_dir):
 def _save(case, source, plan_path, plan, out):
     raw = source.read_bytes()
     changed,changes,evidence = _amend(raw,plan,plan_path.parent)
-    dpi = requested_dpi(case,600)
+    constraints=case.get("constraints") or {}
+    dpi = requested_dpi(case,300 if "canvas_px" in constraints else 600)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         dest = Path(tmp)
         (dest/'figure.svg').write_bytes(changed)
-        checks = export(dest/'figure.svg',dpi)
+        checks = export(dest/'figure.svg',72 if "canvas_px" in constraints else dpi)
         with tempfile.TemporaryDirectory(dir=dest) as folder:
             original = Path(folder)/'original.pdf'
             vector_pdf(source,original,*paper_size(source))
@@ -247,6 +249,8 @@ def _save(case, source, plan_path, plan, out):
                       qa=dict(verified_edits=len(changes),unchanged_after_reversal=True,rendered_directions=directions),
                       export_checks=checks,change_log=changes,sources=[dict(v,id=k) for k,v in evidence.items()],
                       uncertainty=[])
+        if "canvas_px" in constraints:
+            print_revision.rasterize(result,dest,constraints,dpi)
         notes = ["# 装置图修订", ""]
         for row in changes:
             ref = row["source"]
@@ -270,15 +274,17 @@ def run_case(case, input_dir, out_dir, stage="auto"):
         plan = json.loads(plan_path.read_text(encoding='utf-8-sig'))
         # Bind the original contract after both revision paths have produced
         # their evidence. The shared editor does not know apparatus step fields.
-        dpi = requested_dpi(case,600)
+        constraints = case.get("constraints") or {}
+        pixel_target = "canvas_px" in constraints
+        dpi = requested_dpi(case,300 if pixel_target else 600)
         with tempfile.TemporaryDirectory(dir=out) as tmp:
             staged = Path(tmp)
             if any(e.get("field")=="d" for e in plan["edits"]):
                 result = _save(case,source,plan_path,plan,staged)
             else:
                 render_case = dict(case_id=case.get("case_id"),svg_revision=request,
-                                   constraints=dict(case.get("constraints") or {},min_dpi=dpi))
-                result = editor.run_case(render_case,input_dir,staged,stage)
+                                   constraints=constraints if pixel_target else dict(constraints,min_dpi=dpi))
+                result = print_revision.run_case(render_case,input_dir,staged,stage)
             if result["artifacts"].get("editable"):
                 fields = [k for k in case.get("output_contract",[]) if k in ("步骤数值","步骤编号","step_values","step_numbers")]
                 if fields:
@@ -287,9 +293,10 @@ def run_case(case, input_dir, out_dir, stage="auto"):
                         for field in fields:
                             result[field] = steps
                 if "figure.png" in result["artifacts"]["exports"]:
-                    png = read_png(staged/"figure.png",staged/"figure.pdf",dpi)
+                    minimum=float(constraints.get("min_dpi",0)) if pixel_target else dpi
+                    png = read_png(staged/"figure.png",staged/"figure.pdf",minimum)
                     result["export_checks"]["png_readback"] = [png]
-                    if not png["ok"]:
+                    if not png["ok"] and result["status"]=="success":
                         result.update(status="partial",reason_code="export_failed",reason="修订图 PNG 的实际分辨率不足。")
                         result["uncertainty"].append(dict(reason="png_resolution",detail=png))
             editor.add_contract(result,case)

@@ -15,3 +15,8 @@ python src/reproduce.py --input /input --out /app/output --work /app/work
 输入目录包含 `case.json`、`task.md`、引用材料及 PPTX 原件。输出包括 `deck.pptx`、`template_report.json`、逐页证据、讲稿与自检。PDF 由已安装的 PowerPoint 或 LibreOffice 从最终 PPTX 导出，PNG 逐页来自该 PDF。查看 result.json 的 export_checks.pdf.renderer 和 fidelity 可确认实际引擎。两种引擎均不可用时返回 partial，简化预览带有说明。
 
 [示例命令](examples/README.md) · [输入字段](SKILL.md) · [A/B 实测](docs/ab.md)
+
+
+## 独立回读示例
+
+在包根目录执行 `python -B examples/check_roundtrip.py ../local-check`，传入尚未创建的输出目录。脚本自行构造合成材料，运行正式入口并检查原始输入摘要、原生 PPTX 和实际导出 PDF。各子目录的 `checks.json` 保存逐项判定，`out/` 保留成品。需要可用的 PowerPoint 或 LibreOffice。仅供本地功能复测。

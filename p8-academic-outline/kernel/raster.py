@@ -12,16 +12,25 @@ import os
 from .util import pt2mm
 
 
-def from_pdf(pdf_path: str, png_path: str, dpi: int, page: int = 0) -> dict:
+def from_pdf(pdf_path: str, png_path: str, dpi: int, page: int = 0, target_px=None) -> dict:
     import pymupdf as fitz
     from PIL import Image
     doc = fitz.open(pdf_path)
     pg = doc[page]
+    page_size = (pg.rect.width,pg.rect.height)
     pix = pg.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
     raw = png_path + ".raw.png"
     pix.save(raw)
     doc.close()
     img = Image.open(raw).convert("RGB")
+    # PDF page coordinates round to hundredths of a point. MuPDF rounds the
+    # raster bounds outward. Remove only the rounding fringe of an exact canvas.
+    if (target_px and all(abs(x-y)<=1 for x,y in zip(img.size,target_px)) and
+            all(abs(x*dpi/72-y)<.5 for x,y in zip(page_size,target_px)) and
+            tuple(target_px)!=img.size):
+        edge = Image.new("RGB",tuple(target_px),"white")
+        edge.paste(img,(0,0))
+        img = edge
     img.save(png_path, format="PNG", dpi=(dpi, dpi), optimize=True)
     try:
         os.remove(raw)

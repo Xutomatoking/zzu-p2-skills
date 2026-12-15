@@ -303,7 +303,7 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
             gap_y += min(max(0, avail_h-total_h)/gaps, 18)
             col_w, band_h, total_w, total_h = measure(by_rank)
     if profile.get("id") == "p3" and len(zones_present) > 1 and total_h < avail_h:
-        band_pad += min((avail_h-total_h)/len(zones_present), max(0,20-band_pad))
+        band_pad += min((avail_h-total_h)/len(zones_present), max(0,34-band_pad))
         col_w, band_h, total_w, total_h = measure(by_rank)
     ranks = sorted(by_rank)
     gutter = 0
@@ -316,8 +316,10 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         col_x[r] = cursor
         cursor += col_w[r] + gap_x
     usable_w = cursor - gap_x + gutter
+    # Keep the graph balanced between the title and the reserved legend.
+    # Band labels, node centers and routed endpoints share the same origin.
     y_band = y0
-    if profile.get("id") == "p1":
+    if profile.get("id") in ("p1","p3"):
         y_band += max(0, avail_h-total_h)/2
     bands = []
     reserved = row_map(by_rank)
@@ -367,6 +369,11 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         bounds = [min(b[0] for b in boxes)-3, min(b[1] for b in boxes)-3,
                   max(b[2] for b in boxes)+3, max(b[3] for b in boxes)+3]
         outlines.append({"parent": parent, "members": sorted(ids), "box": bounds})
+    if outlines and len(bands)==1:
+        band=bands[0]
+        left=max(x0-6,min([band["x"]]+[o["box"][0]-3 for o in outlines]))
+        right=min(x1+6,max([band["x"]+band["w"]]+[o["box"][2]+3 for o in outlines]))
+        band.update(x=round(left,2),w=round(right-left,2))
     return {"nodes": list(nodes.values()), "edges": edges, "bands": bands, "outlines": outlines,
             "rank": rank, "area": [x0, y0, x1, y1],
             "needed_height": round(base_height if profile.get("id") == "p1" else total_h, 2),
@@ -556,7 +563,8 @@ def _separate_routes(edges, relations, nodes, bounds, schematic=False):
                 if left <= k <= right:
                     yield [a, (k,y), (k,v), b]
         elif p[1] and u != x:
-            for k in ((y+v)/2, y+9*p[1], v+9*q[1], top+3, bottom-3, top+10, bottom-10):
+            turns=() if schematic else (y+15*p[1],v+15*q[1],y+20*p[1],v+20*q[1])
+            for k in ((y+v)/2, y+9*p[1], v+9*q[1], top+3, bottom-3, top+10, bottom-10,*turns):
                 if top <= k <= bottom:
                     yield [a, (x,k), (u,k), b]
 
@@ -594,6 +602,9 @@ def _separate_routes(edges, relations, nodes, bounds, schematic=False):
                         continue
                     segs = [s+t for s,t in zip(path,path[1:])]
                     score = cost + penalty + 13*len(segs)
+                    if not schematic and edge.get("head")=="bar":
+                        approach=sum(abs(a-b) for a,b in zip(path[-2],path[-1]))
+                        score+=max(0,14-approach)*12
                     score += sum(abs(x-u)+abs(y-v) for x,y,u,v in segs)
                     if score >= best or any(_through_box(s,n["box"],-0.01) for n in nodes.values() for s in segs):
                         continue

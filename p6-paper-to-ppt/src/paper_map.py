@@ -121,7 +121,7 @@ class MappedFigures:
                            pixel_semantics="not_verified")
                 checks.append(row)
                 try:
-                    pic, = [s for s in prs.slides[i].shapes if s.shape_type==MSO_SHAPE_TYPE.PICTURE]
+                    pic, = [s for s in prs.slides[i].shapes if s._element.tag.endswith("}pic")]
                     row["pptx_sha256"] = digest(pic.image.blob)
                     row["crop"] = [pic.crop_left,pic.crop_top,pic.crop_right,pic.crop_bottom]
                     ratio = item["width"]/item["height"]
@@ -129,7 +129,8 @@ class MappedFigures:
                     box = [pic.left.pt,pic.top.pt,pic.left.pt+pic.width.pt,pic.top.pt+pic.height.pt]
                     page = doc[i]
                     row["box_pt"] = box
-                    info, = page.get_image_info(xrefs=True)
+                    info, = [im for im in page.get_image_info(xrefs=True)
+                             if max(abs(a-b) for a,b in zip(box,im["bbox"]))<.1]
                     row["pdf_aligned"] = (page.rect.contains(pymupdf.Rect(box)) and
                         max(abs(a-b) for a,b in zip(box,info["bbox"]))<.05)
                     pix = pymupdf.Pixmap(doc,info["xref"])

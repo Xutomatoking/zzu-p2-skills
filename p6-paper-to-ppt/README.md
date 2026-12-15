@@ -70,3 +70,8 @@ schema/               result.json 的 JSON Schema
 - `constraints.required_figures` 接受图表编号数组。表格有文字层且行列清楚时可保留单元格定位并提取一行可编辑文本。图内读数、复杂表头与自动匹配的指标行请对照原文人工确认。
 - 模板只给母版时，继承尺寸与主题色，正文用自建文本框，并在 `uncertainty` 写明。
 - 不联网；不写 `--out` / `--work` 以外的路径。
+
+
+## 独立回读示例
+
+在包根目录执行 `python -B examples/check_roundtrip.py ../local-check`，传入尚未创建的输出目录。脚本自行构造合成材料，运行正式入口并检查原始输入摘要、原生 PPTX 和实际导出 PDF。各子目录的 `checks.json` 保存逐项判定，`out/` 保留成品。需要可用的 PowerPoint 或 LibreOffice。仅供本地功能复测。

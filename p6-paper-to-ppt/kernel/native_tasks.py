@@ -71,7 +71,8 @@ def index_original(source, materials):
                 fields.append(dict(shape=name, cell=cell, text=frame.text))
                 blocks.append(dict(kind="slide_text", page=pos, idx=idx, text=frame.text,
                                    locator=f"S1:p{pos}#b{idx:02d}", slide_id=slide.slide_id))
-        pages.append(dict(page=pos, slide_id=slide.slide_id, fields=fields,
+        note = slide.notes_slide.notes_text_frame if slide.has_notes_slide else None
+        pages.append(dict(page=pos, slide_id=slide.slide_id, fields=fields, notes=note.text if note else "",
                           charts=[o for o in _native_objects(slide.shapes) if o["kind"]=="chart"]))
     if not any(b["text"].strip() for s in materials["sources"] for b in s["blocks"]):
         src = Path(source)
@@ -189,6 +190,39 @@ def check_rewrite(before, after):
         return [m.lastindex for m in re.finditer("|".join(f"({p})" for p in patterns), text, re.I)]
     if trends(before) != trends(after):
         return "comparison_direction_changed"
+    # Keep strict vs inclusive bounds, even when both point the same way.
+    def bounds(text):
+        normalized=text.replace("<=","≤").replace(">=","≥")
+        return re.findall(r"[≤≥<>≈≠=](?=\s*[+−-]?(?:\d|\.\d))",normalized)
+    if bounds(before)!=bounds(after):
+        return "comparison_direction_changed"
+    def estimates(text):
+        return len(re.findall(r"\b(?:approximately|roughly|about|around|approx\.?)\s*(?=[+−-]?\d)"
+                              r"|(?:大约|约为|约)\s*(?=[+−-]?\d)",text,re.I))
+    if estimates(before)!=estimates(after):
+        return "modality_changed"
+    # When the same named groups remain, compare their individual trends.
+    def assignments(text):
+        marks={}
+        for m in re.finditer(r"(?:\b([A-Za-z][A-Za-z0-9_-]*)\s+(increased|rose|decreased|fell)\b"
+                             r"|([甲乙丙丁戊己庚辛壬癸A-Z]组)\s*(上升|升高|增加|降低|下降|减少))",text,re.I):
+            key=(m[1] or m[3]).casefold()
+            marks.setdefault(key,[]).append((m[2] or m[4]).casefold() in
+                                             ("increased","rose","上升","升高","增加"))
+        return marks
+    first,last=assignments(before),assignments(after)
+    if any(first[k]!=last[k] for k in first.keys() & last.keys()):
+        return "comparison_direction_changed"
+    for pattern in (r"模拟|仿真|\bsimulat(?:ion|ions|ed|ing)\b",
+                    r"估计|估算|预测|预估|\b(?:estimate[ds]?|estimation|predict(?:ed|ion|s)?|projected)\b",
+                    r"初步|预备性|\bpreliminary\b"):
+        if bool(re.search(pattern,before,re.I)) != bool(re.search(pattern,after,re.I)):
+            return "scope_changed"
+    # Temporary effects must not become unqualified or persistent effects.
+    for pattern in (r"短期|暂时|短暂|一过性|\b(?:temporary|temporarily|transient|short[- ]term)\b",
+                    r"长期|持久|永久|\b(?:permanent|persist(?:ent|ently)|long[- ]term)\b"):
+        if len(re.findall(pattern,before,re.I)) != len(re.findall(pattern,after,re.I)):
+            return "scope_changed"
     # Treat association, intervention, uncertainty and scope as distinct commitments.
     for tag, pattern in (
         ("causality",r"相关|关联|伴随|\b(?:associat\w*|correlat\w*|linked|linkage)\b"),
@@ -281,7 +315,7 @@ def _migration_evidence(text, sources):
     if not text:
         return None
     for src in sources:
-        found = _exact_match(text, src, src["blocks"])
+        found = _exact_match(text, src, src["blocks"], narrative=True)
         if found:
             return dict(found, match="exact")
     fields = re.split(r"[^\S\r\n\v\f]+", text)
@@ -290,11 +324,10 @@ def _migration_evidence(text, sources):
     pattern = re.compile(r"[^\S\r\n\v\f]+".join(map(re.escape,fields)))
     for src in sources:
         for block in src["blocks"]:
-            hit = pattern.search(block["text"])
-            if hit:
+            for hit in pattern.finditer(block["text"]):
                 # Anchor the actual material substring, never infer char_end
                 # from the uncollapsed PowerPoint text.
-                found = _exact_match(hit.group(),src,[block])
+                found = _exact_match(hit.group(),src,[block],narrative=True)
                 if found:
                     return dict(found,match="horizontal_spacing",slide_text=text)
     return None
@@ -317,7 +350,7 @@ def migrate(source, materials, constraints, work_dir):
     for pos, page in enumerate(prs.slides, 1):
         locator = f"{source_id}:p{pos}#b01"
         title_shape = page.shapes.title
-        body, frames = [], []
+        body, frames, rich = [], [], []
         row = dict(page=pos, slide_id=page.slide_id, locator=locator, material_matches=[])
         pages.append(row)
         def warn(reason, **details):
@@ -327,13 +360,20 @@ def migrate(source, materials, constraints, work_dir):
         for shape in page.shapes:
             if shape.is_placeholder and shape.placeholder_format.type in (PH.SLIDE_NUMBER, PH.FOOTER, PH.DATE):
                 continue
+            if shape.has_text_frame:
+                for n,p in enumerate(shape.text_frame.paragraphs,1):
+                    parts = pptxout._scientific_runs(p)
+                    if parts:
+                        rich.append(dict(source_id=shape.shape_id,source_paragraph=n,paragraph=p.text,parts=parts))
             if title_shape is not None and shape.shape_id == title_shape.shape_id:
                 continue
             if shape.has_table:
-                if shape._element.xpath(".//*[@r:id or @r:embed or @r:link]"):
+                from .native_frames import table_link_targets
+                targets=table_link_targets(shape)
+                if targets is None:
                     warn("linked_table_needs_review",shape=shape.name)
                 else:
-                    frames.append(dict(kind="table",id=shape.shape_id,left=shape.left,xml=shape._element.xml,
+                    frames.append(dict(kind="table",table_links=targets,id=shape.shape_id,left=shape.left,xml=shape._element.xml,
                                        cells=[[c.text for c in r.cells] for r in shape.table.rows]))
             elif shape.has_chart:
                 from .native_frames import extract_chart
@@ -396,31 +436,43 @@ def migrate(source, materials, constraints, work_dir):
                     notes=note.text if note is not None else "", evidence=dict(
                         locator=locator, source_id=source_id, page=pos, quote=text,
                         char_start=0, char_end=len(text)))
-        from .native_frames import read_navigation
+        from .native_frames import read_navigation,external_text_links
+        if rich:
+            row["scientific_runs"] = spec["scientific_runs"] = rich
+        external=external_text_links(page,warn)
+        if external:
+            spec["external_text_links"]=external
         links = read_navigation(page,positions,warn)
         if links:
             spec["navigation"] = links
         if frames:
             spec["data_frames"] = sorted(frames, key=lambda a:a["left"] or 0)
-        pictures = list(pptxout._pictures(page.shapes))
-        if len(pictures) > 1:
-            warn("multiple_pictures_need_layout", count=len(pictures))
-        elif pictures:
-            shape = pictures[0]
+        pictures = sorted(pptxout._pictures(page.shapes),
+                          key=lambda pic: (pic.left or 0, pic.top or 0, pic.shape_id))
+        selected = []
+        for shape in pictures:
             try:
                 if shape.rotation or any([shape.crop_left, shape.crop_right, shape.crop_top, shape.crop_bottom]):
-                    warn("cropped_or_rotated_picture_needs_review")
-                else:
-                    image = shape.image
-                    width, height = image.size
-                    digest = hashlib.sha256(image.blob).hexdigest()
-                    target = Path(work_dir) / "original-media" / (digest + "." + image.ext)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(image.blob)
-                    row["picture"] = dict(sha256=digest, shape_id=shape.shape_id, width=width, height=height)
-                    spec["original_picture"] = dict(row["picture"], src=str(target.resolve()))
+                    warn("cropped_or_rotated_picture_needs_review", shape=shape.name)
+                    continue
+                image = shape.image
+                width, height = image.size
+                digest = hashlib.sha256(image.blob).hexdigest()
+                target = Path(work_dir) / "original-media" / (digest + "." + image.ext)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(image.blob)
+                alt = shape._element.xpath("./p:nvPicPr/p:cNvPr/@descr")
+                selected.append(dict(sha256=digest, shape_id=shape.shape_id, name=shape.name,
+                                     alt=alt[0] if alt else "", width=width, height=height, src=str(target.resolve())))
             except (KeyError, ValueError, AttributeError, OSError):
-                warn("unreadable_picture")
+                warn("unreadable_picture", shape=shape.name)
+        if selected:
+            row["pictures"] = [{k:v for k,v in item.items() if k != "src"} for item in selected]
+            if len(selected) == 1:
+                row["picture"] = row["pictures"][0]
+                spec["original_picture"] = selected[0]
+            else:
+                spec["original_pictures"] = selected
         slides.append(spec)
     materials["sources"].append(dict(source_id=source_id, kind="pptx", path=path.name, ext=".pptx",
         sha256=report["sha256"], size=path.stat().st_size, blocks=blocks, pages=[],
@@ -430,6 +482,10 @@ def migrate(source, materials, constraints, work_dir):
 
 
 def original_picture(slide):
+    if slide.get("original_pictures"):
+        slide["figures"] = [dict({k:v for k,v in item.items() if k != "src"}, locator=slide["evidence"]["locator"])
+                            for item in slide["original_pictures"]]
+        return slide["original_pictures"]
     image = slide.get("original_picture")
     if image:
         slide["figure"] = {k: v for k, v in image.items() if k != "src"}
@@ -447,12 +503,31 @@ def verify_transfer(native, spec, report):
         checks = dict(text=all(any(line in value for value in frames) for line in expected),
                       notes=bool(note and original["notes"] in note.text),
                       requested_layout=not layout["requested_layout"] or page.slide_layout.name == layout["requested_layout"])
-        if row.get("picture"):
-            pictures = list(pptxout._pictures(page.shapes))
-            checks["original_picture"] = len(pictures) == 1 and (
-                hashlib.sha256(pictures[0].image.blob).hexdigest() == row["picture"]["sha256"]
-                and not any([pictures[0].crop_left, pictures[0].crop_right,
-                             pictures[0].crop_top, pictures[0].crop_bottom]))
+        if row.get("pictures"):
+            pictures = {s.shape_id:s for s in pptxout._pictures(page.shapes)}
+            slots = {s["original_id"]:s for s in layout["filled"] if s.get("field")=="image" and "original_id" in s}
+            for image in row["pictures"]:
+                placed = slots.get(image["shape_id"], {})
+                pic = pictures.get(placed.get("shape_id"))
+                good = bool(pic is not None and hashlib.sha256(pic.image.blob).hexdigest()==image["sha256"]
+                            and not any([pic.crop_left,pic.crop_right,pic.crop_top,pic.crop_bottom])
+                            and pic.height and abs((pic.width/pic.height)/(image["width"]/image["height"])-1)<.0005
+                            and (not pic.is_placeholder or pic.placeholder_format.idx==placed["idx"]))
+                checks[f"picture_{image['shape_id']}"] = good
+                image.update(saved_id=placed.get("shape_id"), idx=placed.get("idx"), checked=good)
+            checks["original_picture"] = len(pictures)==len(row["pictures"]) and all(
+                item["checked"] for item in row["pictures"])
+            original["placed_pictures"] = row["pictures"]
+        for n,record in enumerate(original.get("scientific_runs",[])):
+            shape = next((s for s in page.shapes if s.shape_id==record.get("saved_id")),None)
+            matches = False
+            if shape is not None and shape.has_text_frame:
+                para = shape.text_frame.paragraphs[record["saved_paragraph"]-1]
+                matches = para.text==record["paragraph"] and pptxout._scientific_runs(para)==record["parts"]
+            checks[f"scientific_runs_{n}"] = record["checked"] = matches
+        from .native_frames import verify_text_link
+        for idx,link in enumerate(original.get("external_text_links",[])):
+            checks[f"external_text_link_{idx}"]=link["checked"]=verify_text_link(page,link)
         for link in original.get("navigation", []):
             owner = next((s for s in page.shapes if s.shape_id==link.get("saved_id")), None)
             actual = owner.click_action.target_slide if owner is not None else None
@@ -469,6 +544,10 @@ def verify_transfer(native, spec, report):
                 continue
             checks[f"{obj['kind']}_{obj['id']}"] = bool(saved is not None and saved.has_table and not obj.get("overflow") and
                 [[c.text for c in r.cells] for r in saved.table.rows]==obj["cells"])
+            if obj.get("table_links"):
+                from .native_frames import table_link_targets
+                checks[f"table_links_{obj['id']}"] = bool(saved is not None and saved.has_table and
+                    table_link_targets(saved)==obj["table_links"])
             obj.pop("xml",None)
         row["saved_checks"] = checks
         if not all(checks.values()):
@@ -590,6 +669,8 @@ def delivery_issue(mode, reports, checks):
             row["requested_layout_used"] = not row.get("requested_layout") or row["layout"]==row["requested_layout"]
             row["required_placeholders_inherited"] = not any(e["field"]!="layout" for e in errors)
             row["release_issues"] = list(errors)
+            if row.get("interval_chart") and not row["interval_chart"].get("verified"):
+                row["release_issues"].append(dict(reason="interval_chart_unverified"))
             if not row["requested_layout_used"] and not errors:
                 row["release_issues"].append(dict(reason="requested_layout_missing"))
             if page<=len(audit):
@@ -637,6 +718,51 @@ def delivery_issue(mode, reports, checks):
         ppt["replacement_images_present"] = not problems
     if problems:
         return InputIssue("constraint_conflict","模板继承或换图显示未通过核查，详见逐页记录。",pages=problems)
+
+
+def _check_interval(page, record, spans):
+    """Compare the source-derived marks, actual chart cache, worksheet and visible PDF labels."""
+    from decimal import Decimal
+    from io import BytesIO
+    from zipfile import ZipFile
+    from lxml import etree
+    from .native_frames import address
+    def numeric(value):
+        return Decimal(str(value).replace("−","-"))
+    entry = record["interval_chart"]
+    chart = next((sh.chart for sh in page.shapes if sh.has_chart and sh.shape_id==entry["shape_id"]),None)
+    if chart is None:
+        entry["verified"] = False
+        return
+    src = entry["source"]
+    fields = [("lower","upper"),("estimate",)]
+    x,y,w,h = entry["bounds_pt"]
+    texts = [sp["text"] for sp in spans if x-2<=(sp["bbox"][0]+sp["bbox"][2])/2<=x+w+2 and
+             y-2<=(sp["bbox"][1]+sp["bbox"][3])/2<=y+h+2]
+    entry["visible_labels"] = texts
+    part = chart.part
+    book = part.chart_workbook.xlsx_part.blob
+    with ZipFile(BytesIO(book)) as z:
+        sheet = etree.fromstring(z.read("xl/worksheets/sheet1.xml"))
+        cells = {c.get("r"):c.findtext("{*}v") for c in sheet.findall(".//{*}c")}
+    checks = entry["checks"] = dict(chart=hashlib.sha256(part.blob).hexdigest()==entry["chart_sha256"],
+                                      workbook=hashlib.sha256(book).hexdigest()==entry["workbook_sha256"])
+    series = part._element.xpath(".//c:scatterChart/c:ser")
+    marks = entry["marks"] = {}
+    for ser,keys in zip(series[1:],fields):
+        cached = ser.xpath("./c:xVal//c:pt/c:v/text()")
+        for i,key in enumerate(keys):
+            cell = address(ser,"xVal",i)
+            marks[key] = dict(cell=cell,original=src[key],cached=cached[i],workbook=cells.get(cell))
+            checks[key] = numeric(src[key])==numeric(cached[i])==numeric(cells.get(cell))
+    checks["zero_line"] = len(series)==3 and series[0].xpath("./c:xVal//c:pt/c:v/text()")==["0","0"]
+    checks["source_marks"] = set(marks)=={"lower","upper","estimate"}
+    labels = [src["zero_label"],src["lower"],src["upper"],src["estimate"]+" "+src["unit"]]
+    def compact(s):
+        return "".join(s.split()).replace("−","-")
+    checks["pdf_labels"] = all(compact(t) in compact("".join(texts)) for t in [*labels,src["axis_caption"]])
+    checks["pptx_labels"] = part._element.xpath(".//c:scatterChart//c:dLbl//a:t/text()")==labels
+    entry["verified"] = all(checks.values())
 
 
 def verify_pdf(native, pdf_path, *, template_rows=None):
@@ -689,6 +815,8 @@ def verify_pdf(native, pdf_path, *, template_rows=None):
             if template_rows and pos <= len(template_rows):
                 # Match each placeholder separately. A correctly rendered body
                 # cannot validate an unrelated title that used a fallback font.
+                if template_rows[pos-1].get("interval_chart"):
+                    _check_interval(page,template_rows[pos-1],spans)
                 samples = rows[-1]["hans_fonts"] = []
                 for entry in template_rows[pos-1].get("filled", []):
                     info = entry.get("hans")
@@ -752,7 +880,15 @@ def _native_objects(shapes):
                                          for idx, value in indexed("val").items()]))
                 workbooks = [dict(part=str(r.target_part.partname), sha256=hashlib.sha256(r.target_part.blob).hexdigest())
                              for r in part.rels.values() if not r.is_external and r.reltype.endswith("/package")]
+                axes=[]
+                for axis in xml.findall(".//"+pptxout.qn("c:valAx")):
+                    def setting(key):
+                        node=axis.find(pptxout.qn("c:scaling")+"/"+pptxout.qn("c:"+key))
+                        return node.get("val") if node is not None else "auto"
+                    axes.append(dict(minimum=setting("min"),maximum=setting("max")))
+                bars=xml.find(".//"+pptxout.qn("c:barChart")) is not None
                 yield dict(ident, kind="chart", part=str(part.partname), series=data, workbooks=workbooks,
+                           value_axes=axes, bar_chart=bars,
                            sha256=hashlib.sha256(part.blob).hexdigest())
             except (ValueError, KeyError, OSError, AttributeError, NotImplementedError):
                 yield dict(ident, kind="chart", sha256=None)
@@ -764,13 +900,62 @@ def _native_objects(shapes):
                                    text=p.text)
 
 
-def _exact_match(text, src, blocks):
+def _detached_qualifier(text, before, after):
+    """Only for paper evidence of migrated text. A source substring can change a claim."""
+    if (re.search(r"[A-Za-z0-9_]$",before) and re.match(r"[A-Za-z0-9_]",text)) or (
+            re.search(r"[A-Za-z0-9_]$",text) and re.match(r"[A-Za-z0-9_]",after)):
+        return True
+    # A simulation or estimate supports a conditional prediction, not an
+    # unrestricted statement about observed measurements.
+    if re.search(r"(?:模拟|仿真|预测|估算|估计)(?:中|结果|值)?(?:发现|表明|显示|提示|得到)?[：:，,]?\s*$"
+                 r"|\b(?:simulated|estimated|predicted|projected|modelled|modeled|"
+                 r"(?:simulations?|models?)\s+(?:showed|indicated|suggested|found))"
+                 r"(?:\s+that)?[,:]?\s*$",before,re.I):
+        return True
+    if re.match(r"\s+(?:in|under)\s+(?:(?:the|a|our)\s+)?(?:simulations?|modeled conditions)\b",after,re.I):
+        return True
+    # Do not cite an embedded proposition when the surrounding sentence
+    # explicitly rejects it. An independent later match is still eligible.
+    right=after.lstrip().lstrip("”’」』").lstrip()
+    if re.match(r"(?:的|这一|这个|该)?(?:假设|结论|说法|观点|推断|推论|判断)"
+                r"(?:并不成立|不成立|被否定|未获支持|未得到支持|缺乏依据|证据不足|"
+                r"(?:尚未|未被|没有得到|未得到|无法|不能)(?:证实|证明|确认|支持))",right):
+        return True
+    if (re.search(r"\b(?:hypothesis|claim|assertion|conclusion|assumption|idea)\s+that\s*$",before,re.I)
+            and re.match(r"(?:was|is|has been|remains)\s+(?:not\s+(?:supported|confirmed|proven|established)"
+                         r"|unsupported|unconfirmed|unproven|rejected|refuted)\b",right,re.I)):
+        return True
+    left = before.rstrip()
+    # Reject a detached conclusion after an explicit denial of supporting evidence.
+    # Keep the check at the end of the same clause and allow later independent hits.
+    if re.search(r"(?:不能|无法|尚未|未能|并未|不足以|难以|不能够|未|没有(?:充分|足够)?证据)"
+                 r"(?:据此|直接|明确|充分|可靠地)?(?:证明|证实|支持|表明|说明|断定|得出|确认)"
+                 r"(?:了|以下结论)?[：:]?$",left):
+        return True
+    if re.search(r"\b(?:(?:no|insufficient|not enough)\s+(?:clear\s+|sufficient\s+)?evidence"
+                 r"(?:\s+to\s+(?:conclude|show|establish|suggest|prove))?"
+                 r"|(?:not|cannot|never|failed to|unable to)\s+(?:clearly\s+)?"
+                 r"(?:show|prove|establish|conclude|confirm|find|observe|demonstrate|support))"
+                 r"(?:\s+that)?(?:\s+(?:a|an|any|the))?:?$",left,re.I):
+        return True
+    if re.search(r"(?:\b(?:not|never|no|without|neither|nor|only|possibly|may|might|could)"
+                 r"|并未|未能|不能|并非|没有|不|未|无|仅|可能|尚未|未见|无法)$",left,re.I):
+        return True
+    if re.match(r"[−+-]?(?:\d|\.\d)",text):
+        return bool(re.search(r"(?:[<>≤≥≈≠~]|[<>!]=|不超过|至多|至少|不低于|小于|大于|低于|高于|约为|约"
+                              r"|\b(?:approximately|about|around|roughly|at least|at most|less than|more than))$",left,re.I))
+    return False
+
+
+def _exact_match(text, src, blocks, *, narrative=False):
     if not text:
         return None
     for block in blocks:
         for m in re.finditer(re.escape(text), block["text"]):
             # A standalone table value must not match a suffix of a larger number.
             before, after = block["text"][:m.start()], block["text"][m.end():]
+            if narrative and _detached_qualifier(text, before, after):
+                continue
             if ((text[0].isdigit() and re.search(r"[\d.−+-]$", before)) or
                     (text[-1].isdigit() and re.match(r"\d|\.\d", after))):
                 continue
@@ -827,6 +1012,9 @@ def trace_objects(native, slides, materials, source, edit_log):
         for item in objects:
             if edit_log:
                 matches = [obj for obj in previous if coordinate(obj)==coordinate(item) and obj["kind"]==item["kind"]]
+            elif item["kind"]=="picture" and spec.get("placed_pictures"):
+                source_ids = {pic["shape_id"] for pic in spec["placed_pictures"] if pic.get("saved_id")==item["shape_id"]}
+                matches = [obj for obj in previous if obj["kind"]=="picture" and obj["shape_id"] in source_ids]
             elif any(f.get("saved_id")==item["shape_id"] for f in spec.get("data_frames",[])):
                 prior_id = next(f["id"] for f in spec["data_frames"] if f.get("saved_id")==item["shape_id"])
                 matches = [obj for obj in previous if obj["shape_id"]==prior_id and
@@ -851,6 +1039,8 @@ def trace_objects(native, slides, materials, source, edit_log):
                             point["paper"] = _category_match(point["category"], point["value"], papers)
                 elif spec.get("figure"):
                     item["figure"] = spec["figure"]
+                elif old and spec.get("figures"):
+                    item["figure"] = next((f for f in spec["figures"] if f["shape_id"]==old["shape_id"]),None)
                 for edit in replacements:
                     if edit["slide_id"]==saved.slide_id and edit["shape_id"]==item["shape_id"]:
                         item["replacement"] = dict(image=edit["image"], checked=edit["after_sha256"]==item["sha256"])

@@ -28,7 +28,7 @@ cat /app/output/selfcheck.md
 ```
 
 **关键流程**：材料 → 段落级 locator → CIM（Agent 写、脚本校验）→ 一次量字、一次布局 →
-同一份坐标写 SVG / PDF / PNG / TIFF → 五块自检（契约、证据、模型、几何、导出）→ `result.json`。
+同一份坐标写 SVG / PDF / PNG / TIFF → 六块自检（契约、证据、模型、几何、导出）→ `result.json`。
 
 **适用条件**：英文/中文论文 PDF、图注、Markdown 材料；≤14 实体、≤20 关系；双面板机制图。
 **不适用**：统计数值计算、海报版式、插画美化。
@@ -49,3 +49,8 @@ cat /app/output/selfcheck.md
 
 **示例声明**：`examples/` 里的材料与 `cim.json` 是本作品自建的**同构示例**，用于演示接口与
 完整流程，不是官方固定案例，也不是正式答案。
+
+
+## 使用复核
+
+带父标题的嵌套框区分包含和顺序。可按 README 的 check_modules.py 教学示例，核对两次更新的 SVG 差异与 PDF 读数。

@@ -25,6 +25,14 @@ def check_groups(before, after):
     """A quantity list alone cannot detect reassigned study arms."""
     names = _groups(before)
     updated = _groups(after)
+    # A compact numeric label can omit the generic suffix on a single named arm.
+    if len(names) == len(updated) == 1 and names != updated:
+        m = re.fullmatch(r"(control|treatment|intervention|placebo|baseline)(?:group|arm)", names[0])
+        src, dst = (unicodedata.normalize("NFKC", s).strip() for s in (before, after))
+        if (m and updated[0] == m[1] and re.match(m[1] + r"\s*:\s*[+−-]?\d", dst, re.I)
+                and _NUMBER.findall(src) == _NUMBER.findall(dst)
+                and not re.search(r"没有|未|不|无|\b(?:not|no|never|without|neither|nor)\b", src+" "+dst, re.I)):
+            updated = names
     if names != updated and (names or updated) and (_NUMBER.search(before) or len(names) >= 2):
         return "group_assignment_changed"
     # Keep the same ordering of explicit labels, measurements and signs.
@@ -70,7 +78,7 @@ class Review:
             sid = page["slide_id"]
             if supplied.get(str(sid)):
                 continue
-            edits = [e for e in operations if e.get("slide_id") == sid]
+            edits = [e for e in operations if e.get("slide_id") == sid and e.get("target") != "notes"]
             for edit in sorted(edits, key=lambda e: e["op"] != "chart_point"):
                 if edit["op"] == "chart_point":
                     ref = edit.get("source") or {}
@@ -107,6 +115,75 @@ class Review:
                 if ev.get("figure"):
                     page["evidence"]["figure"] = ev["figure"]
                 break
+
+    def bar_axis(self, slide, edit):
+        """Only touch explicitly authorized native bar axes, never infer a unit or recalculate data."""
+        from decimal import Decimal, InvalidOperation
+        from hashlib import sha256
+        spec = edit if edit["op"]=="bar_axis" else edit.get("axis")
+        if (not isinstance(spec,dict) or type(spec.get("minimum")) not in (int,float)
+                or spec["minimum"] != 0 or "before" not in spec):
+            return "requires_explicit_zero_baseline"
+        matching = [s for s in slide.shapes if s.has_chart and s.name==edit.get("shape")]
+        if len(matching)!=1:
+            return "ambiguous_chart"
+        shape = matching[0]
+        part = shape.chart.part
+        root = part._element
+        axes = root.xpath(".//c:valAx")
+        if (len(axes)!=1 or len(root.xpath(".//c:plotArea/*[contains(local-name(),'Chart')]"))!=1
+                or not root.xpath(".//c:barChart") or root.xpath(".//c:logBase|.//c:dispUnits|.//c:scaling/c:orientation[@val='maxMin']")
+                or root.xpath(".//c:barChart/c:grouping[@val='percentStacked']|.//c:valAx/c:delete[@val='1']")):
+            return "unsupported_bar_axis"
+        if (any(r.is_external for r in part.rels.values()) or
+                sum(1 for p in part.package.iter_parts() for r in p.rels.values()
+                    if not r.is_external and r.target_part is part)!=1):
+            return "linked_or_shared_chart"
+        axis = axes[0]
+        current = axis.xpath("./c:scaling/c:min/@val")
+        old = current[0] if current else "auto"
+        try:
+            if not (old==spec["before"]=="auto" or Decimal(old)==Decimal(str(spec["before"]))):
+                return "axis_minimum_changed"
+            vals = [Decimal(v) for v in root.xpath(".//c:barChart/c:ser/c:val//c:pt/c:v/text()")]
+            if edit["op"]=="chart_point":
+                vals.append(Decimal(str(edit["value"])))
+            if not vals or not all(v.is_finite() and v>=0 for v in vals):
+                return "negative_or_unknown_bar"
+            top = axis.xpath("./c:scaling/c:max/@val")
+            if top and (Decimal(top[0])<=0 or Decimal(top[0])<max(vals)):
+                return "axis_would_clip_values"
+        except (InvalidOperation,ValueError,TypeError):
+            return "axis_minimum_changed"
+        title = spec.get("title")
+        anchor = None
+        if "title" in spec:
+            if axis.xpath("./c:title"):
+                return "existing_axis_title"
+            names = root.xpath(".//c:barChart/c:ser/c:tx//c:v/text()")
+            if (not isinstance(title,str) or len(title)>48 or len(names)!=1
+                    or not re.fullmatch(re.escape(names[0])+r"\s*[(（][^()（）\n]{1,15}[)）]",title)):
+                return "axis_label_must_match_series"
+            hits = [(k,m.start()) for k in self.documents for m in re.finditer(re.escape(title),self.blocks[k])
+                    if self.blocks[k].strip()==title]
+            if len(hits)!=1:
+                return "axis_title_unverified"
+            loc, start=hits[0]
+            anchor = dict(locator=loc,quote=title,char_start=start,char_end=start+len(title),checked=True)
+        return dict(slide_id=slide.slide_id,shape_id=shape.shape_id,shape=shape.name,
+                    before=old,minimum=0,title=title,source=anchor,
+                    chart_before=sha256(part.blob).hexdigest())
+
+    @staticmethod
+    def apply_bar_axis(slide, record):
+        from hashlib import sha256
+        shape = next(s for s in slide.shapes if s.shape_id==record["shape_id"])
+        axis = shape.chart.value_axis
+        axis.minimum_scale = 0
+        if record["title"]:
+            axis.has_title = True
+            axis.axis_title.text_frame.text = record["title"]
+        record["chart_after"] = sha256(shape.chart.part.blob).hexdigest()
 
     def check(self, edit):
         if edit["op"] == "chart_point":

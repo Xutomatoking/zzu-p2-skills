@@ -662,7 +662,7 @@ def audit(slides, paper, pptx, pdf):
                        pixel_semantics="not_verified", ok=False)
             rows.append(row)
             try:
-                pic, = [s for s in prs.slides[i].shapes if s.shape_type==MSO_SHAPE_TYPE.PICTURE]
+                pic, = [s for s in prs.slides[i].shapes if s._element.tag.endswith("}pic")]
                 binary = pic.image.blob
                 row["pptx_sha256"] = sha256(binary).hexdigest()
                 row["crop_sha256"] = item["sha256"]

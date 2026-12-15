@@ -385,14 +385,132 @@ def extract(materials, profile):
                 if port in used:
                     raise InputIssue("constraint_conflict",f"设备 {port[0]} 的输入端口 {port[1]} 被多条连接重复占用。")
                 used.add(port)
-    if route and not step_sequence(model)["known_graph_connected"]:
+    if route:
+        check=step_sequence(model)
+        if check["invalid_returns"]:
+            err=check["invalid_returns"][0]
+            hint="仅有信号边不能闭合物料回路。" if err["flow"]=="material" else ""
+            raise InputIssue("constraint_conflict",f"回路 {err['src']} → {err['dst']} 未连接实际的上游设备。"+hint)
+    if route and not check["known_graph_connected"]:
         raise InputIssue("constraint_conflict", "装置未连通。独立入口可留空前驱，但须通过材料明确给出的连接汇入同一网络。")
     if route:
         _route_status(model, materials)
     return model
 
 
+_LENGTH_EXP = {"mm":-3, "cm":-2, "m":0, "毫米":-3, "厘米":-2, "米":0}
+
+
+# SI prefixes are case-sensitive. Do not compare watts with watt-hours,
+# or allow an unrecognized unit to change the dimension of the other arm.
+_POWER_EXP={"µW":-6,"μW":-6,"mW":-3,"W":0,"kW":3,"MW":6,
+            "微瓦":-6,"毫瓦":-3,"瓦":0,"千瓦":3,"兆瓦":6}
+
+
+def _comparison_scale(units):
+    if units <= _POWER_EXP.keys():
+        return _POWER_EXP
+    return _LENGTH_EXP
+
+
+def _extreme_claim(label):
+    """Only bind an unqualified extreme to a single, explicitly named arm."""
+    degree = r"(longest|shortest|highest|lowest|largest|smallest|greatest|least)"
+    metric = r"(?:reading|value|length|extension|displacement|power|power draw)"
+    if not re.search(r"\b"+degree+r"\b|最[长短高低大小]",re.sub(r"\bat least\b","",label,flags=re.I),re.I):
+        return None
+    if re.search(r"\b(?:not|no|never|may|might|possibly|could|likely|perhaps)\b|可能|不|未|并非|或许",label,re.I):
+        return "", ""
+    match = re.fullmatch(r"(.+?)\s+(?:is|was|has|had|shows?|showed|exhibits?|exhibited|recorded)"
+                         r"\s+(?:the\s+)?"+degree+r"(?:\s+"+metric+r")?[。.]?",label,re.I)
+    if match:
+        return match[1].strip(), match[2].lower()
+    match = re.fullmatch(r"(?:the\s+)?"+degree+r"\s+"+metric+
+                         r"\s+(?:was|is)\s+(?:(?:observed|recorded|measured)\s+)?(?:for|in)\s+(.+?)[。.]?",label,re.I)
+    if match:
+        return match[2].strip(),match[1].lower()
+    match = re.fullmatch(r"(.+?)\s*(?:的\s*)?(?:(?:读数|数值|伸长量|长度|位移|功率|功耗)\s*)?最([长短高低大小])[。.]?",label)
+    if match:
+        return match[1].strip(),match[2]
+    return "", ""
+
+
+def _aligned_readings(model):
+    """Keep each input reading and show a common scale only for compatible units."""
+    arms = {e["id"] for e in model["entities"] if e["kind"]=="method"}
+    rows = [n for n in model.get("numerics",[]) if n.get("role")=="reading" and n["entity"] in arms]
+    units = {n["unit"] for n in rows}
+    scales=_comparison_scale(units)
+    power=scales is _POWER_EXP
+    basis,symbol=(0,"W") if power else (-3,"mm")
+    if not (len(rows)==len(arms) and {r["entity"] for r in rows}==arms and
+            units <= scales.keys() and len({scales[u] for u in units})>1):
+        return {}
+    out = {}
+    for n in rows:
+        value, unit = n["value"], n["unit"]
+        original = f"{value} {unit}"
+        t = Decimal(str(value).replace("−","-")).as_tuple()
+        if not isinstance(t.exponent,int) or abs(t.exponent)>45 or len(t.digits)>45:
+            return {}
+        if scales[unit] == basis:
+            out[n["id"]] = original
+        else:
+            common = Decimal((t.sign,t.digits,t.exponent+scales[unit]-basis))
+            out[n["id"]] = f"{common:f} {symbol} = {original}"
+    return out
+
+
+def _length_difference(label):
+    """Extract an explicit difference, preserving unit case and comparison order."""
+    value=r"(?P<delta>\d+(?:\.\d+)?|\.\d+)\s*(?P<unit>[A-Za-zµμ]+|微米|毫米|厘米|米)"
+    patterns=(
+        rf"(?P<a>.+?)\s+(?:is|was)\s+{value}\s+(?P<op>longer|shorter)\s+than\s+(?P<b>.+?)",
+        rf"(?P<a>.+?)\s+(?:is|was)\s+(?P<op>longer|shorter)\s+than\s+(?P<b>.+?)\s+by\s+{value}",
+        rf"(?P<a>.+?)\s*比\s*(?P<b>.+?)\s*(?:更)?(?P<op>长|短)\s*{value}")
+    for expr in patterns:
+        m=re.fullmatch(expr+r"[。.，]?",label.strip(),re.I)
+        if m:
+            return (m['a'].strip(),m['b'].strip(),m['op'].lower() in ('longer','长'),
+                    m['delta'],m['unit'])
+
+
+def _relative_claim(label):
+    """Return the measured numerator, reference arm, exact ratio and required dimension."""
+    from fractions import Fraction
+    value=r"(?P<n>\d+(?:\.\d+)?|\.\d+)"
+    forms=(
+        rf"(?P<a>.+?)\s+(?:is|was)\s+{value}\s*[%％]\s+(?P<change>longer|shorter|higher|lower|greater|less)\s+than\s+(?P<b>.+?)",
+        rf"(?P<a>.+?)\s*比\s*(?P<b>.+?)\s*(?P<change>长|短|高|低|大|小)\s*{value}\s*[%％]",
+        rf"(?P<a>.+?)\s+(?:is|was)\s+{value}\s*(?P<op>[%％]\s+of|times)\s+(?P<b>.+?)",
+        rf"(?P<a>.+?)\s*是\s*(?P<b>.+?)\s*的\s*{value}\s*(?P<op>倍|[%％])")
+    for pat in forms:
+        m=re.fullmatch(pat+r"[。.]?",label.strip(),re.I)
+        if m:
+            amount=Fraction(Decimal(m["n"]))
+            change=m.groupdict().get("change")
+            if change:
+                factor=1+(amount if change.lower() in ("longer","higher","greater","长","高","大") else -amount)/100
+            else:
+                factor=amount/100 if m["op"][0] in "%％" else amount
+            return m["a"].strip(),m["b"].strip(),factor,(change or "").lower() in ("longer","shorter","长","短")
+
+
 def comparison_issues(model, materials=None):
+    """Check the stated result and any separately identified conclusion."""
+    issues=_check_result(model,materials)
+    conclusions=[e for e in model["entities"] if e["kind"]=="conclusion"]
+    if len(conclusions)==1:
+        # Preserve the conclusion's own source, time and condition. Exclude the
+        # result only from the temporary claim selection, never from the graph.
+        entities=[e for e in model["entities"] if e["kind"] not in ("result","conclusion")]
+        entities.append(dict(conclusions[0],kind="result"))
+        extra=_check_result(dict(model,entities=entities),materials)
+        issues.extend(issue for issue in extra if issue not in issues)
+    return issues
+
+
+def _check_result(model, materials=None):
     """Check explicit directional claims and extrema without guessing a comparison arm."""
     arms = [e for e in model["entities"] if e["kind"] == "method"]
     results = [e for e in model["entities"] if e["kind"] == "result"]
@@ -401,6 +519,9 @@ def comparison_issues(model, materials=None):
         measured = [dict(n,role="reading") for n in visible_abstract_quantities(model,materials)
                     if n.get("entity") in ids]
         if not measured:
+            if len(results)==1 and _relative_claim(results[0]["label"]):
+                return [dict(item=results[0]["id"],reason="comparison_unresolved",claim=results[0]["label"],
+                             source=results[0]["source"],readings=[])]
             return []
         conflicts=[]
         for arm in arms:
@@ -416,13 +537,12 @@ def comparison_issues(model, materials=None):
     readings = {n["entity"]: n for n in model["numerics"] if n.get("role") == "reading"}
     if len(arms) >= 2 and len(results) == 1 and readings:
         claim = results[0]
-        extreme = re.fullmatch(
-            r"(.+?)(?:\s+is\s+(?:the\s+)?(longest|shortest|highest|lowest|largest|smallest)|\s*最([长短高低大小]))[。.]?",
-            claim["label"], re.I)
+        label = claim["label"].strip()
+        extreme = _extreme_claim(label)
         if extreme:
-            direction = (extreme[2] or extreme[3]).lower()
-            maximize = direction in {"longest","highest","largest","长","高","大"}
-            named = [a["id"] for a in arms if a["label"].casefold() == extreme[1].strip().casefold()]
+            name, direction = extreme
+            maximize = direction in {"longest","highest","largest","greatest","长","高","大"}
+            named = [a["id"] for a in arms if a["label"].casefold() == name.casefold()]
             ids = {a["id"] for a in arms}
             def scope_of(eid):
                 return ([Decimal(n["value"]) for n in model["numerics"] if n["entity"]==eid
@@ -431,15 +551,23 @@ def comparison_issues(model, materials=None):
                          and n.get("kind")=="row_condition"],
                         [n["label"] for n in model.get("abstract_notes",[]) if n["entity"]==eid
                          and n.get("kind")=="row_procedure"])
-            scales = {"mm":-3, "cm":-2, "m":0, "毫米":-3, "厘米":-2, "米":0}
             reason = "comparison_unresolved"
-            if len(named)!=1:
+            if not name:
+                reason = "comparison_unresolved"
+            elif len(named)!=1:
                 reason = "comparison_wrong_arm"
             elif any(scope_of(i)!=scope_of(named[0]) for i in ids) or any(
                     v and v!=ref for v,ref in zip(scope_of(claim["id"]),scope_of(named[0]))):
                 reason = "comparison_context_mismatch"
             elif ids == set(readings):
                 units = {n["unit"] for n in readings.values()}
+                scales=_comparison_scale(units)
+                if re.search(r"\bpower\b|功率|功耗",label,re.I) and not units<=_POWER_EXP.keys():
+                    return [dict(item=claim["id"],reason="comparison_unit_mismatch",claim=label,
+                                 source=claim["source"],readings=list(readings.values()))]
+                if re.search(r"\b(?:longest|shortest|length|extension|displacement)\b|长度|伸长量|位移",label,re.I) and units<=_POWER_EXP.keys():
+                    return [dict(item=claim["id"],reason="comparison_unit_mismatch",claim=label,
+                                 source=claim["source"],readings=list(readings.values()))]
                 if len(units)==1 or units <= scales.keys():
                     values = {}
                     for i,n in readings.items():
@@ -455,16 +583,76 @@ def comparison_issues(model, materials=None):
             return [dict(item=claim["id"],reason=reason,claim=claim["label"],source=claim["source"],
                          readings=list(readings.values()))]
     if len(arms) < 2 or len(results) != 1 or not readings:
+        if len(results)==1 and _relative_claim(results[0]["label"]):
+            return [dict(item=results[0]["id"],reason="comparison_unresolved",claim=results[0]["label"],
+                         source=results[0]["source"],readings=list(readings.values()))]
         return []
     result = results[0]
     label = result["label"]
+    relative=_relative_claim(label)
+    delta=_length_difference(label)
+    if relative:
+        left,right,factor,length_only=relative
+        arm_names=[arm["label"].casefold() for arm in arms]
+        if (left.casefold()==right.casefold() or
+                any(arm_names.count(v.casefold())!=1 for v in (left,right))):
+            return [dict(item=result["id"],reason="comparison_wrong_arm",claim=label,
+                         source=result["source"],readings=list(readings.values()))]
+        # Bind both IDs through the existing pair validation and scope checks.
+        label=f"{left} = {right}"
+    if delta:
+        left,right,longer,amount,unit=delta
+        names={arm["label"].casefold() for arm in arms}
+        if left.casefold() not in names or right.casefold() not in names:
+            return [dict(item=result["id"],reason="comparison_wrong_arm",claim=label,
+                         source=result["source"],readings=list(readings.values()))]
+        label=f"{left} {'>' if longer else '<'} {right}"
+    # Normalize only literal comparisons of two recorded groups for validation.
+    # Retain the original wording in the figure and issue record.
+    pair_ops={"不低于":"≥","不小于":"≥","不高于":"≤","不大于":"≤",
+              "equals":"=","is equal to":"=","is not equal to":"≠"}
+    literal=re.fullmatch(r"(.+?)\s*(不低于|不小于|不高于|不大于|\bis not equal to\b|\bis equal to\b|\bequals\b)\s*(.+?)[。.]?",label,re.I)
+    # Negated strict comparisons include equality. Only accept two literal arm labels.
+    inverse=re.fullmatch(r"(.+?)\s*(不超过|不及|\b(?:does|did) not exceed\b|"
+                         r"\b(?:is|was) (?:not|no) (?:lower|smaller|shorter|less|higher|larger|longer|greater) than\b)\s*(.+?)[。.]?",label,re.I)
+    if inverse:
+        literal=inverse
+        word=inverse[2].casefold()
+        pair_ops[word]="<" if word=="不及" else ("≥" if re.search(r"\b(?:lower|smaller|shorter|less) than$",word) else "≤")
+    equal_zh=re.fullmatch(r"(.+?)\s*[与和]\s*(.+?)\s*(不相等|相等)[。.]?",label)
+    if literal or equal_zh:
+        left,op,right=literal.groups() if literal else (equal_zh[1],"equals" if equal_zh[3]=="相等" else "is not equal to",equal_zh[2])
+        names={arm["label"].casefold() for arm in arms}
+        if not all(word.strip().casefold() in names for word in (left,right)):
+            return [dict(item=result["id"],reason="comparison_wrong_arm",claim=label,
+                         source=result["source"],readings=list(readings.values()))]
+        label=f"{left.strip()} {pair_ops[op.lower()]} {right.strip()}"
     lower = re.search(r"\b(cooler|colder|lower|smaller|shorter|less)\b|更低|更冷|较小|更短|更小", label, re.I)
     higher = re.search(r"\b(hotter|warmer|higher|larger|longer|greater)\b|更高|更热|较大|更长|更大", label, re.I)
-    if not (lower or higher):
+    # Parse two exact group names only. "A above threshold" is not a
+    # measured pair unless the comparison group is explicitly identified.
+    comparison=re.fullmatch(
+        r"(.+?)\s*(?:(?:\b(?:is|was)\s+)?\b(above|below|exceeds?|exceeded)\b"
+        r"|(>=|<=|!=|[<>≥≤=≠]|高于|低于|大于|小于))\s*(.+?)[.。]?",label,re.I)
+    unresolved=re.search(r"\b(?:not|may|might|could|possibly)\s+(?:be\s+)?(?:above|below|exceed|cooler|colder|lower|smaller|shorter|less|hotter|warmer|higher|larger|longer|greater)\b"
+                         r"|(?:不|未|可能)(?:高于|低于|大于|小于)",label,re.I)
+    if comparison:
+        operator=(comparison[2] or comparison[3]).lower()
+        if operator in {"=","!=","≠"} and not any(
+                e["label"].casefold() in (comparison[1].strip().casefold(),comparison[4].strip().casefold())
+                for e in arms):
+            return []
+        lower=operator in ("below","<","低于","小于","≤","<=")
+        higher=not lower
+    if not (lower or higher or unresolved):
         return []
     reason = "comparison_unresolved"
     named = [e for e in arms if re.match(re.escape(e["label"]) + r"(?![A-Za-z0-9_])", label, re.I)]
-    if len(named) == 1 and not (lower and higher) and not re.search(r"\b(not|no|never)\b|不|未", label, re.I):
+    if comparison:
+        named=[e for e in arms if e["label"].casefold()==comparison[1].strip().casefold()]
+        if not named and not unresolved:
+            reason="comparison_wrong_arm"
+    if len(named) == 1 and not unresolved and not (lower and higher) and not re.search(r"\b(not|no|never)\b|不|未", label, re.I):
         a = named[0]["id"]
         def context(key):
             return ([Decimal(n["value"]) for n in model["numerics"] if n["entity"] == key
@@ -474,6 +662,8 @@ def comparison_issues(model, materials=None):
         counterpart = re.search(r"\bthan\s+(.+?)\s*[.!。]?$", label, re.I)
         chinese = re.search(r"比(.+?)(?:更|较)[冷热高低长短大小]", label)
         target = counterpart or chinese
+        if comparison:
+            target = (None,comparison[4])
         scope = context(result["id"])
         # With three or more branches only an explicit comparator identifies the pair.
         candidates = [e["id"] for e in arms if e["id"] != a and
@@ -485,18 +675,42 @@ def comparison_issues(model, materials=None):
             reason = "comparison_context_mismatch"
         elif a in readings and b in readings:
             # Decimal tuple shifts keep every digit, even for high precision inputs.
-            scales = {"mm":-3, "cm":-2, "m":0, "毫米":-3, "厘米":-2, "米":0}
+            units = {readings[k]["unit"] for k in (a,b)}
+            scales=_comparison_scale(units)
             def normalized(k):
                 n = readings[k]
                 t = Decimal(n["value"].replace("−","-")).as_tuple()
                 return Decimal((t.sign,t.digits,t.exponent+scales.get(n["unit"],0)))
-            units = {readings[k]["unit"] for k in (a,b)}
+            # An ordering of power or length readings cannot prove a temperature difference.
+            thermal = re.search(r"\b(?:hotter|warmer|colder|cooler)\b|更热|更冷",result["label"],re.I)
+            spatial = re.search(r"\b(?:longer|shorter)\b|更长|更短",result["label"],re.I)
+            if (thermal and units<=(_POWER_EXP.keys() | _LENGTH_EXP.keys())) or (spatial and units<=_POWER_EXP.keys()):
+                return [dict(item=result["id"],reason="comparison_unit_mismatch",claim=result["label"],
+                             source=result["source"],readings=list(readings.values()))]
             if len(units) == 1 or units <= scales.keys():
                 x, y = normalized(a), normalized(b)
-                if (x < y if lower else x > y):
+                outcome=(x < y if lower else x > y)
+                if comparison:
+                    outcome={"≤":x<=y,"<=":x<=y,"≥":x>=y,">=":x>=y,
+                             "=":x==y,"!=":x!=y,"≠":x!=y}.get(operator,outcome)
+                if relative:
+                    from fractions import Fraction
+                    if y<=0 or x<0 or factor<0 or (length_only and not units<=_LENGTH_EXP.keys()):
+                        return [dict(item=result["id"],reason="comparison_unresolved",
+                                     claim=result["label"],source=result["source"],readings=list(readings.values()))]
+                    outcome=Fraction(x)==Fraction(y)*factor
+                if outcome and delta:
+                    from fractions import Fraction
+                    lengths={**_LENGTH_EXP, "μm":-6, "µm":-6, "微米":-6}
+                    if unit not in lengths or not units <= _LENGTH_EXP.keys():
+                        return [dict(item=result["id"],reason="comparison_unit_mismatch",
+                                     claim=result["label"],source=result["source"],readings=list(readings.values()))]
+                    expected=Fraction(Decimal(amount))*Fraction(10)**lengths[unit]
+                    outcome=abs(Fraction(x)-Fraction(y))==expected
+                if outcome:
                     return []
                 reason = "comparison_contradicts_readings"
-    return [{"item": result["id"], "reason": reason, "claim": label,
+    return [{"item": result["id"], "reason": reason, "claim": result["label"],
              "source": result["source"], "readings": list(readings.values())}]
 
 
@@ -529,13 +743,23 @@ def step_sequence(model):
             reached.add(node)
             pending.extend(neighbors[node] - reached)
     roots = [e["id"] for e, count in zip(steps, incoming) if count == 0]
+    # Material must have a physical route back to the origin. A signal
+    # path is sufficient for control feedback, never for a material loop.
     reachable = {key: {key} for key in order}
+    material = {key: {key} for key in order}
     for dst in order:
-        for src, end in actual:
-            if end == dst and src in reachable:
+        for r in forward:
+            src = r["src"]
+            if r["dst"] == dst and src in reachable:
                 reachable[dst].update(reachable[src])
-    valid_returns = all(link["dst"] in reachable.get(link["src"], set()) and link["dst"] != link["src"]
-                        for link in returns)
+                if r["flow"]=="material":
+                    material[dst].update(material[src])
+    bad_returns = []
+    for link in returns:
+        ancestors=material if link["flow"]=="material" else reachable
+        if link["dst"] not in ancestors.get(link["src"],set()) or link["dst"]==link["src"]:
+            bad_returns.append(dict(src=link["src"],dst=link["dst"],flow=link["flow"]))
+    valid_returns = not bad_returns
     continuous = (valid_returns and bool(steps) and len(order) == len(steps)
                   and all(e.get("order") == i for i, e in enumerate(steps, 1))
                   and len({(r["src"],r["dst"],r.get("from_port"),r.get("to_port")) for r in forward})==len(actual)
@@ -558,7 +782,7 @@ def step_sequence(model):
                        "source": e.get("source")} for e in steps], "links": links,
             "incoming": incoming, "continuous": continuous and not unknown, "roots": roots,
             "known_graph_connected":continuous,"unknown_downstream":unknown,
-            "feedback_count": len(returns), "derived_order": bool(model.get("meta", {}).get("derived_order")),
+            "feedback_count": len(returns), "invalid_returns":bad_returns, "derived_order": bool(model.get("meta", {}).get("derived_order")),
             "topology": ("linear" if chain and not returns else "branched") if continuous else "invalid"}
 
 
@@ -728,7 +952,20 @@ def validate(model, grammar):
     kinds = [e["kind"] for e in entities]
     if set(kinds)-{"conclusion"} != set(ACTS[:3]) or kinds.count("result") != 1 or kinds.count("conclusion")>1:
         problems.append("expected question, method and one result")
-    if len(entities) > 8 or any(len(e["label"].split()) > 6 for e in entities):
+    def brief(e):
+        if len(e["label"].split())<=6:
+            return True
+        # A measured result may include one verified value and unit in addition
+        # to its six words. Preserve both verbatim and still check rendered fit.
+        delta=(_length_difference(e["label"]) or _relative_claim(e["label"])) if e["kind"] in ("result","conclusion") else None
+        if not delta or len(e["label"].split())>8:
+            return False
+        arms=[a for a in entities if a["kind"]=="method"]
+        ids={n["entity"] for n in model.get("numerics",[]) if n.get("role")=="reading"}
+        names=[a["label"].casefold() for a in arms if a["id"] in ids]
+        return (all(names.count(x.casefold())==1 for x in delta[:2]) and
+                delta[0].casefold()!=delta[1].casefold() and not comparison_issues(model))
+    if len(entities) > 8 or not all(brief(e) for e in entities):
         problems.append("at most eight entities and six words per label")
     acts = {e["id"]: e["kind"] for e in entities}
     pairs = set()
@@ -901,10 +1138,17 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
     widths = [width] * columns
     # Give the middle column room for label + reading and a second line
     # of procedure / time / condition, retaining one source ID per field.
-    table = compact and columns == 3 and len(groups.get(1, [])) >= 4
+    power_table = (compact and columns==3 and len(groups.get(1, []))==3 and
+                   any(n.get("unit") in _POWER_EXP for n in model.get("numerics",[])) and
+                   bool(_aligned_readings(model)))
+    table = compact and columns in (3,4) and (len(groups.get(1, [])) >= 4 or power_table)
     if table:
         transfer = min(width * .2, max(0, width - 60))
-        widths = [width-transfer, width+2*transfer, width-transfer]
+        if columns==3:
+            widths = [width-transfer, width+2*transfer, width-transfer]
+        else:
+            transfer=min(width*.19,max(0,width-55))
+            widths = [width-transfer,width+3*transfer,width-transfer,width-transfer]
     typ = profile["type"]
     nodes = {}
     needed = 0
@@ -928,10 +1172,16 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
             if n.get("role")=="parameter":
                 quantities.setdefault(n["entity"],[]).append((n["id"],f"{n['parameter']}  {n['value']} {n['unit']}"))
     else:
+        aligned = _aligned_readings(model) if table else {}
+        if aligned:
+            widest = max(engine.width(e["label"],max(6, typ["entity"] * size_scale))
+                         for e in entities if e["kind"]=="method")
+            if widest + max(engine.width(v,max(typ["note"],6)) for v in aligned.values()) + 19 > widths[1]:
+                aligned = {}
         for n in model.get("numerics", []):
             prefix = "Reading  " if n.get("role")=="reading" and any(
                 a["kind"]=="row_procedure" and a["entity"]==n["entity"] for a in model.get("abstract_notes",[])) else ""
-            quantities.setdefault(n.get("entity"), []).append((n["id"],prefix+f"{n['value']} {n['unit']}"))
+            quantities.setdefault(n.get("entity"), []).append((n["id"],aligned.get(n["id"],prefix+f"{n['value']} {n['unit']}")))
         for note in model.get("abstract_notes", []):
             if note["kind"]=="row_procedure":
                 quantities.setdefault(note["entity"],[]).insert(0,(note["id"],note["label"]))
@@ -976,7 +1226,7 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                         if a + b + 7 <= width - 10:
                             plan["label_offset"] = -(b + 7) / 2
                             value.update(beside_label=True, x_offset=(a + 7) / 2, height=0)
-                packed = []
+                packed = []  # one source key per displayed value
                 row = []
                 used = 0
                 for line in lines:
@@ -1026,6 +1276,19 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
                 if "label_offset" in plan:
                     nodes[eid]["label_offset"] = plan["label_offset"]
             y += height + padding
+    if not route and table:
+        cards=[n for n in nodes.values() if any(q.get("beside_label") for q in n["measurements"])]
+        if len(cards)>=2:
+            name=max(engine.width(n["lines"][0],n["size"]) for n in cards)
+            value=max(engine.width(q["s"],q["size"]) for n in cards
+                      for q in n["measurements"] if q.get("beside_label"))
+            if name+value+9<=min(n["w"] for n in cards)-10:
+                for n in cards:
+                    a=engine.width(n["lines"][0],n["size"])
+                    n["label_offset"]=(a-name-value-9)/2
+                    for q in n["measurements"]:
+                        if q.get("beside_label"):
+                            q["x_offset"]=(name-value+9+engine.width(q["s"],q["size"]))/2
     edges = layout.route_all(relations, nodes, ranks, profile)
     links = {r["id"]: r for r in relations}
     # Split endpoints along the border. Two methods entering one result must
@@ -1053,6 +1316,13 @@ def arrange(entities, relations, rect, engine, profile, model, size_scale=1.0, r
         if e["cim"] in jumps:
             side, index = jumps[e["cim"]]
             lane = y0 + inset + pitch * index if side < 0 else y1 - inset - pitch * index
+            if route:
+                # Keep return tracks outside the entire node envelope, preserving their order.
+                room = max(24, pitch*1.5) + pitch*(lane_counts[side]-1-index)
+                if side<0:
+                    lane=max(lane, min(n["y"] for n in nodes.values())-room)
+                else:
+                    lane=min(lane, max(n["y"]+n["h"] for n in nodes.values())+room)
             out_slots = channels[ranks[link["src"]], "out"]
             in_slots = channels[ranks[link["dst"]], "in"]
             # Distinct vertical tracks in opposite halves of each column gap.

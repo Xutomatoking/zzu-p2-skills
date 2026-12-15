@@ -9,6 +9,22 @@ description: Turn a research paper into a claim-per-slide academic deck (PPTX + 
 
 **入口文件** [`p6-paper-to-ppt/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p6-paper-to-ppt/SKILL.md)
 
+## 最短执行路径
+
+先读原始论文和目标母版。将模板文件名填入 `constraints.template`，已指定的版式用 `constraints.layouts` 按页列出。先做可编辑初稿，再核对逐页主张、原图、统计限定、讲稿与 PDF。如果原文禁止补图，或要求只使用指定原图，设置 `constraints.interval_chart=false`。
+
+```bash
+python3 /skills/weekly-skill/src/reproduce.py --input /input --work /app/work --out /app/output
+```
+
+先查 `result.json`、`selfcheck.json`，再逐页检查 `deck.pptx` 和 `deck.pdf`。若当前工单需要手写模型，将模型留在工作目录，按下文要求传入。不要将示例数据加入正式案件。
+
+## 先核对实际任务
+
+先在原论文定位研究问题、主要终点、效应及适用边界。逐页核对否定、方向、统计单位和区间。对照图号与图注查看裁图，避免结论页把不显著改成等效。若结论来自模拟、估算或预测，把来源类型保留在主句中，避免把它写成实测发现。
+
+先检查原始 PPTX、论文和工单中的版式、总时间及页数约束。打开实际导出的 deck.pdf，对照 slide_evidence.json 和 result.json 的 qa.render_review 逐页检查。小字、疑似孤字、自动轴刻度属于人工复核提示。若模板要求保留原样，就在修改记录说明问题及页码，保留可编辑对象。
+
 先核对页数、时长、模板与原文。生成前在工作区列出本研究的主结果、比较对象、数值单位、限制及出处。生成后逐项在实际 PPTX 和 PDF 中找回，任何核心读数缺失都应优先用来源明确的结果页替换重复背景。小样、参考文献和图注不得冒充本研究的主要证据。
 
 ## 主要结局只在正文、表格或图中时
@@ -25,7 +41,7 @@ description: Turn a research paper into a claim-per-slide academic deck (PPTX + 
 
 复核主要比较时，查 paper_scope.json 的 primary_interval 和 conclusion_scope_*。有独立来源的区间句在图下有足够空间时采用可编辑文字，否则在备注中核对。特别留意统计不显著与等效的区别。图表未能匹配时核对页内警告及缺图清单。
 
-若自动生成的主要差值页已在本页备注引用唯一的等效限制原句，且该页明确报告不显著，程序会再次核对来源和版面，尝试把底部讨论问题换成这条原句。正文页脚并列两条定位。引文歧义、空间不足或使用自写页稿时保留原提示。speakers_notes.md 中的原文引句单列为核验材料。
+若自动生成的主要差值页已在本页备注引用唯一的等效限制原句，且该页明确报告不显著，程序会再次核对来源和版面，尝试把底部讨论问题换成这条原句。使用内置版式时，正文页脚并列两条定位。使用指定模板时，两条定位放入备注。引文歧义、空间不足或使用自写页稿时保留原提示。speakers_notes.md 中的原文引句单列为核验材料。
 
 独立图片和 PDF 中的表格可以同时使用。在 `figure_map` 填写外部图片及摘要，在 `required_figures` 列出要展示的图表编号。中文“表 3 样本特征”等空格分隔的短题名可用于定位原表。检查 `figure.caption` 是否保留原题名，以及 `figure.clip` 是否涵盖全部表头、单位和外框。只有正文提到编号、题注不清楚或多个区域竞争时，请回查原 PDF。
 
@@ -93,7 +109,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 
    用 `constraints.slide_count` 指定正文页数，`duration_min` 指定总时长。总时长含问答时填 `qa_minutes`，主讲按逐页权重分配剩余分钟。用 `outline.md` 核对时间窗。
 
-   提供 `constraints.template` 时沿用模板画布和母版，移除示例页，在空白版式放置可编辑文本。`template_report.json` 列出移除数与逐页文本核对结果，使用模板时优先从最终 PPTX 经 PowerPoint 或 LibreOffice 导出，检查 template_report.json 的 render.fidelity。若为 limited_preview，简化预览无法保证母版一致，保留 partial。请另查自定义页脚、装饰和主题字体。
+   提供 `constraints.template` 时沿用模板画布和母版，移除示例页，在模板的命名版式上填入可编辑内容。`template_report.json` 列出移除数与逐页文本核对结果，使用模板时优先从最终 PPTX 经 PowerPoint 或 LibreOffice 导出，检查 template_report.json 的 render.fidelity。若为 limited_preview，简化预览无法保证母版一致，保留 partial。请另查自定义页脚、装饰和主题字体。
 
 2. **写 deck spec（Agent 负责内容）**
 
@@ -133,7 +149,7 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 | 情况 | 行为 |
 |---|---|
 | 指定的模板文件缺失 | 用内置 16:9 母版，结果标记 `partial`，报告 `missing_input:template` |
-| 模板存在但占位符不足 | 沿用画布和母版，正文采用独立文本框及任务配置的颜色 |
+| 模板存在但占位符不足 | 沿用画布和母版，在可用区域回退到主题文本框，检查回退记录和原生预览 |
 | 图号对不上 | 该页证据标 `figure_not_found`，`status=partial`，不猜编号 |
 | 页数超限 | 按 claim 重要性截断，`uncertainty` 记录被删页 |
 | 溢出版面 | 先缩字号到 `min_pt`，再砍 bullet，最后才缩文本框 |
@@ -202,3 +218,11 @@ PDF 中引用的图缺失、正文和图注单一浓度同数异单位、或 PDF
 仅当任务明确接受图号或文字引文且无需展示原图时，才可显式设置 constraints.citation_only 为 true。找不到原图的非图页会标注 citation_only_no_graphic，讲者备注说明未匹配到图像。需要原图时保持默认，切勿用该选项跳过缺图核验。
 
 长论文短报告请对照摘要中的主要估计、比较对象及限制检查选页。单篇有独立摘要和量化结果的论文，在 4–14 页自动提纲中优先保留研究问题、方法、主读数、适用边界和有来源的图示。核对 work/deck.json 中 story_role、原句和 locator，检查被省略的次要结果是否改变结论。计划中的研究不能当成已验证的结果。摘要中出现不相关的数字、分组条件不完整或图号与正文不一致时，回到论文正文并用逐页引文显式改稿。显式图号映射与作者提纲优先。
+
+## 模板中的证据与不确定性
+
+- 在 `constraints.layouts` 按页写原版式名称，末项可复用。自写页面可用 `template_layout` 指定单页版式。若没有指定名称，按正文和插图需要选择。优先填充标题、正文、图片及通用内容占位符，继承主题和版式。只有示例页已启用的同版式页脚才随页复用。未指定模板时用内置版式。
+- 在 `template_report.json` 查看 `requested_layout_used`、`required_placeholders_inherited`、`filled`、`paragraphs`、`release_issues`。查对正文实际字号、槽位索引、图片边界和最终 PDF。疑似字体替换、缺槽或版式缺失需要人工复核。
+- 模板页的精确文件与字符定位在备注和 `slide_evidence.json`。若同一来源在所选主讲页中仅有一条能核实的总体样本或适用范围限制，主要结果页可并列该原句，查看 `scope_evidence`。遇到不同研究、亚组、来源歧义或超长条件，需人工确认归属。
+- 明确报告单一差值、单位和完整跨零置信区间时，程序按原文的上下限判断区间是否跨零。在有足够空间的宽正文槽中可添加原生 XY 图，菱形是估计值，横线为报告区间，零线表示差值为零。不会据此推断等效、效应方向或另算显著性。比值、多区间混用、缺单位或重叠风险较高时不画。用 `constraints.interval_chart=false` 关闭补图。
+- 在 `interval_reading` 查原文中的值、字符范围和定位。在 `template_report.slides[].interval_chart` 核对每个 `marks` 的原值、工作簿地址、缓存及 PDF 中可见标签。图表可在 PowerPoint 中编辑。数据标签保留原文精度，修改数据后请同步校核标签和标题或重新生成。

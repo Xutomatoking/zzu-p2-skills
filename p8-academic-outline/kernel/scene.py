@@ -380,6 +380,9 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     panel_reports = []
     all_nodes, all_edges = [], []
     for p, y, rep, fits in plans:
+        if profile.get("id")=="p3" and rep["bands"]:
+            # Align the panel identifier to its first band, including centered panels.
+            y = rep["bands"][0]["y"]
         if p.get("label"):
             items.append(_text_item("panel_%s" % p["label"], panels_area[0] + 1,
                                     y + float(typ["panel"]), p["label"],
@@ -410,7 +413,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
             parent = outline["parent"]
             x0, y0, x1, y1 = outline["box"]
             items.append(_rect_item("group_"+p["id"]+"_"+parent,x0,y0,x1-x0,y1-y0,
-                                    fill=None,stroke="#477287",sw=.7,r=2,cim=parent,layer="zone"))
+                                    fill=None,stroke="#809EAC",sw=.62,r=2,cim=parent,layer="zone"))
         if profile.get("id") == "p1":
             for edge in rep["edges"]:
                 if edge.get("type") == "flows_to" and not edge.get("label"):
@@ -444,19 +447,23 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                         layer="node_label"))
                 top += 7
             top -= sum(s["height"] for s in nd.get("measurements", [])) / 2
+            device = profile.get("id")=="p4" and "heading" in nd
+            strong = device and all(engine.width(t,nd["size"])*1.16 < nd["w"]-10 for t in lines)
             for i, line in enumerate(lines):
                 base = top + engine.ascent(nd["size"]) * 0.98 + i * lh
                 items.append(_text_item("%s_t%d" % (nd["id"], i),
                                         nd["box"][0] + nd["w"] / 2 + nd.get("label_offset", 0), base, line, nd["size"],
-                                        fill=INK, anchor="middle", family="cjk",
+                                        fill=INK, anchor="middle", weight="bold" if strong else "regular", family="cjk",
                                         cim=nd["cim"], layer="node_label"))
             measurement_y = top + block_h
             for i, measure in enumerate(nd.get("measurements", [])):
                 measurement_y += measure["height"]
+                detail_color = ("#42596A" if device and
+                                measure["s"].startswith(("Phase ","ID ","R")) else INK)
                 items.append(_text_item(f"{nd['id']}_q{i}", nd["x"] + nd["w"] / 2 + measure.get("x_offset",0),
                                         base if measure.get("beside_label") else measurement_y - 1,
                                         measure["s"], measure["size"],
-                                        fill=INK, anchor="middle", cim=measure["id"], layer="node_label"))
+                                        fill=detail_color, anchor="middle", cim=measure["id"], layer="node_label"))
         panel_reports.append({"id": p["id"], "label": p.get("label"),
                               "qa": lay.geometry_qa(rep, (w, h), margin),
                               "nodes": rep["nodes"], "edges": rep["edges"],
@@ -482,6 +489,22 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                 items.extend([_line_item("lg_dash", x, y-2, x+13, y-2, dash=[3, 2], layer="legend"),
                               _text_item("lg_inferred", x+16, y, inferred_label,
                                          size, layer="legend")])
+            if profile["id"]=="p3":
+                x=max(o["x"]+engine.width(o["s"],o["size"]) for o in items
+                      if o.get("layer")=="legend" and o.get("t")=="text")+18
+                for typ_key,caption,head in (("activates","Activation","arrow"),("inhibits","Inhibition","bar")):
+                    if not any(r["type"]==typ_key and r.get("confidence")=="verified" for r in cim["relations"]):
+                        continue
+                    span=engine.width(caption,size)+37
+                    if x+span>w-margin:
+                        continue
+                    seg=_edge_items(dict(id="lg_"+typ_key,cim=None,head=head,pts=[[x,y-2.5],[x+19,y-2.5]]),profile)
+                    for symbol in seg:
+                        symbol["layer"]="legend"
+                        symbol["id"]+="_sample"
+                    items.extend(seg)
+                    items.append(_text_item("lg_"+typ_key+"_key",x+23,y,caption,size,layer="legend"))
+                    x+=span
     if foot_h:
         foot = lay_cfg.get("caption") or _footnote(cim, profile, materials)
         if profile["id"] == "p3":
@@ -675,6 +698,8 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
     bar_gap = profile["layout"].get("bar_gap", 2.5 if profile.get("id")=="p1" else 0) if head == "bar" else 0
     if head == "dot" and profile.get("id") == "p1":
         bar_gap = 2
+    if profile.get("id")=="p3" and bar_gap:
+        bar_gap = min(max(4.5,bar_gap),length*.48)
     if bar_gap:
         tip = [tip[0] - ux * bar_gap, tip[1] - uy * bar_gap]
     size = 4.6
@@ -690,7 +715,7 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
                               fill=EDGE, stroke=None, sw=0, closed=True,
                               cim=ed["cim"], layer="edge_head"))
     elif head == "bar":
-        half = 3.4
+        half = 4.6 if profile.get("id")=="p3" and length>=7 else 3.4
         out.append(_line_item(ed["id"] + "_bar", tip[0] - uy * half, tip[1] + ux * half,
                               tip[0] + uy * half, tip[1] - ux * half, stroke=EDGE,
                               sw=sw + 0.35, cim=ed["cim"], layer="edge_head"))

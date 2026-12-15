@@ -157,6 +157,73 @@ def verify_evidence(reference, material_dir):
                 char_end=start+len(quote), checked=True)
 
 
+
+def reading_owner(node, edit, ref, directory):
+    """Check numeric text against its original labelled row or column, before any edit."""
+    value = (edit.get("after") or "").strip()
+    if edit.get("field") != "#text" or not re.match(r"^[+−-]?(?:\d|\.\d)", value):
+        return None
+    context = (directory / ref["file"]).read_text("utf-8-sig").splitlines()[ref["line"] - 1]
+    rx = r"\s+".join(map(re.escape, value.split()))
+    rx = re.sub(r"(?<=\d)\\s\+", lambda m: r"\s*", rx)
+    spans = list(re.finditer(r"(?<![A-Za-z0-9.+−-])" + rx +
+                             r"(?![A-Za-z0-9%²³/]|[.,]\d)", ref["quote"]))
+    if not spans:
+        return None
+    # Prefer explicit identifiers. A geometric label must occur in a parallel set
+    # with an unambiguous shared x or y coordinate and matching SVG transforms.
+    parent = node.getparent()
+    labels = []
+    for sibling in parent:
+        if (sibling is node or not isinstance(sibling.tag,str) or
+                etree.QName(sibling).localname!="text" or
+                sibling.get("transform")!=node.get("transform")):
+            continue
+        label="".join(sibling.itertext()).strip()
+        if 1<len(label)<=52 and not re.match(r"^[+−-]?(?:\d|\.\d)",label):
+            labels.append((sibling,label))
+    owner = (node.get("data-subject") or node.get("data-series") or "").strip()
+    origin = "attribute"
+    if not owner:
+        for key,other in (("x","y"),("y","x")):
+            if node.get(key) is None:
+                continue
+            aligned=[]
+            for candidate,name in labels:
+                if candidate.get(key)!=node.get(key) or not candidate.get(other):
+                    continue
+                peers=[text for el,text in labels if el.get(other)==candidate.get(other)
+                       and el.get(key) and el.get(key)!=candidate.get(key)]
+                if peers and name not in peers:
+                    aligned.append((name,peers))
+            if len(aligned)==1:
+                owner,peers=aligned[0]
+                labels=[(el,text) for el,text in labels if text in peers]
+                origin="aligned_"+key
+                break
+    def token(name):
+        return r"(?<![A-Za-z0-9_])"+re.escape(name)+r"(?![A-Za-z0-9_])"
+    named=[]
+    if owner:
+        names={owner}|{name for _,name in labels}
+        named=list(re.finditer("|".join(token(n) for n in sorted(names,key=lambda n:(-len(n),n))),context,re.I))
+    found=[]
+    for span in spans:
+        pos=ref["char_start"]+span.start()
+        _check_cut(context,pos,ref["char_start"]+span.end(),span[0])
+        boundary=max((m.end() for m in re.finditer(r"[，,、;；。!?！？]|\.(?=\s)|\b(?:but|whereas|instead)\b|而是|但是",context[:pos],re.I)),default=0)
+        clause=context[boundary:pos]
+        if re.search(r"(?:\b(?:not|never|no|without|neither|isn't|wasn't|didn't)\b|并非|不是|未记录|未测得|未显示|未达到|不为|没有|不等于|非为)[^\d,，;；。]{0,48}$",clause,re.I):
+            raise ValueError("The cited reading is negated. Check the complete source sentence.")
+        prior=[m for m in named if boundary<=m.start()<pos]
+        if prior:
+            actual=prior[-1].group()
+            if actual.casefold()!=owner.casefold():
+                raise ValueError("The source reading names a different row or column: "+actual+" / "+owner)
+            found.append(dict(subject=owner,binding=origin,source_offset=pos))
+    return found[0] if len(found)==1 else None
+
+
 def verify_replacement(edit, ref):
     """Check the new wording separately from the existence of its source line."""
     text = edit["after"]
@@ -452,7 +519,7 @@ def fit_label(tree, node):
 
 
 def _abstract_export(svg, constraints, dpi):
-    """Preserve the original SVG/PDF page, rasterize a separate P5 pixel target."""
+    """Preserve the original SVG/PDF page, rasterize a separate pixel target."""
     import pymupdf
     from PIL import Image
 
@@ -543,7 +610,9 @@ def revise(args, case):
     # All selectors identify the supplied original. Resolve them before edits
     # so swapping two labels or renaming an ID does not retarget a later edit.
     selected = [(edit, element(tree, edit)) for edit in plan["edits"]]
-    for edit, node in selected:
+    bindings = [reading_owner(n, e, evidence.get(e.get("evidence"),{}), args.plan.parent)
+                if e.get("evidence") in evidence else None for e,n in selected]
+    for (edit, node),binding in zip(selected,bindings):
         field = edit["field"]
         old, new = edit["before"], edit["after"]
         if (node, field) in touched or edit.get("evidence") not in evidence:
@@ -558,6 +627,8 @@ def revise(args, case):
         changes.append((node, field, old))
         mapped.append(dict(edit, element_xpath=tree.getpath(node), source=evidence[edit["evidence"]],
                            verification=check))
+        if binding:
+            mapped[-1]["reading_owner"] = binding
     for (edit,node),row in zip(selected,mapped):
         if row["verification"]=="reversed_line_requires_review" and not any(
                 other["field"] in ("#text","marker-end","marker-start") and
@@ -621,7 +692,7 @@ def revise(args, case):
         try:
             constraints = case.get("constraints") or {}
             if ("canvas_px" in constraints and
-                    (PACKAGE_DIR / "profiles" / "p5_graphical_abstract.json").is_file()):
+                    any((PACKAGE_DIR / "profiles" / name).is_file() for name in ("p5_graphical_abstract.json","p3_pathway.json"))):
                 dpi = args.dpi if "min_dpi" in constraints or "dpi" in constraints else 300
                 checks = _abstract_export(stage / "figure.svg", constraints, dpi)
             else:

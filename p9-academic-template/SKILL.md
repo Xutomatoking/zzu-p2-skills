@@ -9,6 +9,22 @@ description: 在学术汇报必须适配已有 PPTX 母版或单位模板时使�
 
 **入口文件** [`p9-academic-template/SKILL.md`](https://github.com/Xutomatoking/zzu-p2-skills/blob/main/p9-academic-template/SKILL.md)
 
+## 最短执行路径
+
+先分清原稿 `constraints.source_deck` 与模板 `constraints.template`。套版时按页填写 `constraints.layouts`，优先选择有足量图片位或通用内容位的版式。直接迁移时请勿传入 `--cim`。逐页核对 `template_report.json` 的图片、科学符号上下标、链接及母版占位符。图形不得因换模板擅自改值或更新图例。
+
+```bash
+python3 /skills/weekly-skill/src/reproduce.py --input /input --work /app/work --out /app/output
+```
+
+先查 `result.json`、`selfcheck.json`，再逐页检查 `deck.pptx` 和 `deck.pdf`。若当前工单需要手写模型，将模型留在工作目录，按下文要求传入。不要将示例数据加入正式案件。
+
+## 先核对实际任务
+
+先读真实母版与命名版式，逐页对照标题、正文、图表占位符和机构标志。比对模板字体与 PDF 的实际字体，报告替代或回退，不能为美化而更换指定母版。原稿与材料核对时读完整句，避免把带有模拟或预测限定的句子截成无条件结论。
+
+先检查原始 PPTX、论文和工单中的版式、总时间及页数约束。打开实际导出的 deck.pdf，对照 slide_evidence.json 和 result.json 的 qa.render_review 逐页检查。小字、疑似孤字、自动轴刻度属于人工复核提示。若模板要求保留原样，就在修改记录说明问题及页码，保留可编辑对象。
+
 输入目录可直接放论文、一份 PPTX 或 POTX 及 `task.md`。例如“按所给模板做四页汇报，第一页封面，依次讲方法、结果、局限。”自动模式优先以材料首个标题作为封面，缺少标题时使用首句。正文从原句选取并按任务中的章节顺序匹配，需复核章节分类。多份模板请在 `case.constraints.template` 指定文件。要精确控制版式，用 `layouts` 按页列出名称，包含封面。示例页供读取母版和已启用的页脚字段，输出按正文内容建页。
 
 默认从材料抽取主张。要指定讲稿、图表引文和各页版式，传入 `--cim slides.json`，其 `slides` 数组包含 `claim`、`evidence.quote`、`notes` 和 `minutes`，可附 `bullets` 与 `layout`。在 `template_report.json` 对照 `requested_layout` 与 `layout`，查看实际主题、已填充占位符的索引，以及跳过原因。标题或正文缺少兼容占位符时，脚本创建主题文本框并登记 `fallbacks`。
@@ -43,9 +59,9 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 {"constraints":{"source_deck":"原稿.pptx","template":"学院.pptx","layouts":["院级封面","学术正文","数据图解","学术正文"],"slide_count":4,"duration_min":6}}
 ```
 
-先读取原页标题、普通正文框、讲稿和每页一张无裁剪、无旋转的内嵌图片，再在模板中按原序建页。标题与正文继承目标占位符，备注追加定位和讲解提示。未指定布局时按槽位选择。版式只有标题坐标但缺少尺寸时，标题采用左上对齐并关闭换行，报告记录回退。完整原图按比例装入图片位。原稿页数与指定页数冲突时保留原页并提示复核。
+先读取原页标题、普通正文框、讲稿和逐页无裁剪、无旋转的内嵌图片，再在模板中按原序建页。标题与正文继承目标占位符，备注追加定位和讲解提示。未指定布局时按槽位选择。版式只有标题坐标但缺少尺寸时，标题采用左上对齐并关闭换行，报告记录回退。完整原图按比例装入图片位。原稿页数与指定页数冲突时保留原页并提示复核。
 
-检查 `template_report.migration.pages` 的原页 ID、原稿定位、原图摘要、逐段 `material_matches` 和成稿回读 `saved_checks`。原稿引文只证明转录内容。另有论文时逐段查原文，找不到原句的正文登记警告；没有独立材料时无法确认研究结论。查看 `warnings` 并复核包含多个图片、裁剪图、外链图表、带链接表格、组合对象或动画的页面，这些对象不做完整迁移。富文本样式、超链接、母版装饰与原稿脚注不保证迁移。复杂页面请单独规划，必要时附上核验过的逐页模型。
+检查 `template_report.migration.pages` 的原页 ID、原稿定位、原图摘要、逐段 `material_matches` 和成稿回读 `saved_checks`。原稿引文只证明转录内容。另有论文时逐段查原文，找不到原句的正文登记警告；没有独立材料时无法确认研究结论。查看 `warnings` 并复核包含裁剪图、外链图表、非网页链接表格、组合对象或动画的页面，这些对象不做完整迁移。富文本样式、超链接、母版装饰与原稿脚注不保证迁移。复杂页面请单独规划，必要时附上核验过的逐页模型。
 
 原生渲染后，检查 `export_checks.pdf.native_text_audit[].missing` 定位疑似裁切或缺字的静态段落。包含动态字段的段落需手动复核。对照 PDF 与可编辑稿逐页检查标点孤行、图例、遮挡、留白和字体，文本匹配不代表排版无误。
 
@@ -73,3 +89,9 @@ python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output -
 包含汉字且没有假名或韩文音节的段落默认使用简体中文语言标记，字体继续由模板控制。可在 `filled[].hans` 查看主题或版式中的东亚字体。原生导出后按占位符和段号核对 PDF 中的汉字，`font_check` 列出请求字体与实际字体。若出现 `font_substitution` 或 `font_unconfirmed`，请按页查看字体替换或未能定位的段落。PDF 字体别名、文字转曲、跨框换行可能影响判断。繁体中文、日文、韩文及其他混排请另行确认语言、标点和特殊符号。
 
 导出后核对相同段落实际出现次数。两处重复标题只读回一次时，检查是否有文字框被裁切或隐藏。
+
+## 多图与科学符号
+
+多图按原页左边距、上边距和原形状 ID 排序，依次放入图片或通用内容占位符，居中等比保留原图、名称和可用替代文字。优先指定有充足图片位的版式。没有足够槽位时尝试在空余区域分配独立图片，记录回退并返回部分完成。检查 `migration.pages[].pictures`、`saved_checks`、`filled[].original_id`、`slide_evidence.json` 的 `same_bytes` 和 PDF 中的图例、边界。图像一致仅证明转录，不推断像素内的读数。复核多排或复杂图注与图片的对应关系。
+
+对可唯一定位的普通标题与正文段落，保留原字符中的上下标偏移和局部粗斜体，字体、字号和主题颜色继续随目标版式。查看 `migration.pages[].scientific_runs` 的原段、字符偏移、`baseline` 和 `checked`。重复段落、手动换行、复杂域和公式对象需要另行核对。PDF 文字抽取会把上标和平字拼在一起，请放大预览确认基线。

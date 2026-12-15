@@ -25,6 +25,8 @@ def main() -> int:
     ap.add_argument("--stage", default="auto", choices=["auto", "prepare", "build"])
     ap.add_argument("--cim", default=None, help="agent-authored content model / deck spec")
     ap.add_argument("--profile", default=None, help="override profile json")
+    ap.add_argument("--source-svg", help="original SVG path relative to input")
+    ap.add_argument("--revision-plan", help="edit JSON under the work directory")
     args = ap.parse_args()
 
     profile_path = args.profile or os.path.join(ROOT, "profiles", 'p5_graphical_abstract' + ".json")
@@ -33,7 +35,48 @@ def main() -> int:
         print("profile missing: %s" % profile_path, file=sys.stderr)
         return 1
     if profile.get("id") in ("p1", "p2", "p3", "p4", "p5"):
-        case = read_json(os.path.join(args.input, "case.json"), default={})
+        from kernel.reliability import load_case, InputIssue
+        try:
+            case = load_case(args.input)
+        except InputIssue:
+            case = None
+        if args.source_svg or args.revision_plan:
+            from pathlib import Path
+            import tempfile, shutil
+            def apply_revision(*unused, **kwargs):
+                config = load_case(args.input)
+                base = Path(args.input).resolve()
+                work = Path(args.work).resolve()
+                out = Path(args.out).resolve()
+                src = (base / (args.source_svg or "")).resolve()
+                plan = Path(args.revision_plan or "").resolve()
+                if (not src.is_relative_to(base) or src.suffix.lower() != ".svg" or not src.is_file()
+                        or not plan.is_relative_to(work) or not plan.is_file() or plan.suffix.lower() != ".json"
+                        or out.is_relative_to(base) or work.is_relative_to(base)):
+                    raise InputIssue("constraint_conflict", "原图应位于输入目录，计划应位于独立的工作目录。")
+                given = config.get("svg_revision") or {}
+                if given.get("source") and (base/given["source"]).resolve()!=src:
+                    raise InputIssue("constraint_conflict", "工单指定的原图与参数不一致。")
+                # Keep inputs read-only. The staged tree preserves paths for all evidence and table lookups.
+                with tempfile.TemporaryDirectory(dir=work) as folder:
+                    root = Path(folder)
+                    for f in base.rglob("*"):
+                        if f.is_file() and f.resolve().is_relative_to(base):
+                            dst=root/f.relative_to(base)
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copyfile(f, dst)
+                    import uuid
+                    name = "plan_"+uuid.uuid4().hex+".json"
+                    shutil.copyfile(plan,root/name)
+                    config["svg_revision"]=dict(given,source=src.relative_to(base).as_posix(),plan=name)
+                    if profile["id"]=="p2":
+                        from chart_revision import run_case
+                    else:
+                        from edit_svg import run_case
+                    return run_case(config,str(root),args.out,args.stage)
+            result = runner.guard(apply_revision,profile,args.input,args.out,args.work,args.stage,args.cim,True)
+            print(json_brief(result))
+            return 0
         if isinstance(case, dict) and "svg_revision" in case:
             if profile.get("id")=="p2":
                 from chart_revision import run_case
