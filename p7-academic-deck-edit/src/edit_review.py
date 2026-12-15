@@ -66,6 +66,65 @@ def _references(text):
     return [(m.start(), m.group()) for m in _FIGURE.finditer(text)]
 
 
+
+# These distinctions change what the same printed numbers mean. Treat explicit
+# English and Chinese names as equivalent. Do not infer a statistic from "±".
+_STATS = (
+    ("spread", (
+        r"\b(?:standard deviations?|SD)\b|标准差",
+        r"\b(?:standard errors?(?: of the mean)?|S[.]?E[.]?M?|stderr)\b|标准误(?:差)?",
+        r"\b(?:variance|variances)\b|方差",
+        r"\b(?:interquartile range|IQR)\b|四分位距")),
+    ("interval", (
+        r"\b(?:confidence intervals?|CIs?)\b|置信区间",
+        r"\b(?:prediction intervals?|PIs?)\b|预测区间",
+        r"\b(?:credible intervals?|CrIs?)\b|可信区间")),
+    ("central", (
+        r"\b(?:means?|averages?)\b|均值|平均数|平均值",
+        r"\bmedians?\b|中位数")),
+    ("endpoint", (
+        r"\bprimary(?:\s+(?:study|efficacy))?\s+(?:outcomes?|endpoints?|analys[ie]s|measures?)\b|主要(?:结果|结局|终点|指标|分析)",
+        r"\bsecondary(?:\s+(?:study|efficacy))?\s+(?:outcomes?|endpoints?|analys[ie]s|measures?)\b|次要(?:结果|结局|终点|指标|分析)",
+        r"\b(?:exploratory|post[- ]hoc)\b|探索性|事后分析")),
+    ("adjustment",(
+        r"\badjusted\b|(?<![未不])(?:校正|调整)后|经(?:校正|调整)",
+        r"\b(?:unadjusted|crude)\b|未(?:经)?(?:校正|调整)"))
+)
+
+
+def check_statistics(before, after):
+    a,b=(unicodedata.normalize("NFKC",t) for t in (before,after))
+    if _NUMBER.search(a) or _NUMBER.search(b):
+        def tags(text, patterns):
+            found = [(m.start(),i) for i,rx in enumerate(patterns)
+                     for m in re.finditer(rx,text,re.I)]
+            out=[]
+            for _,i in sorted(found):
+                if not out or out[-1]!=i:
+                    out.append(i)
+            return out
+        for family,patterns in _STATS:
+            x,y=tags(a,patterns),tags(b,patterns)
+            if x!=y:
+                # "mean" can also be a verb. Enforce it only for a clear
+                # mean-versus-median substitution or omission of a median.
+                if family=="central" and 1 not in x+y:
+                    continue
+                return "statistic_"+family+"_changed"
+        def letter_codes(text):
+            return re.findall(r"(?:^|[,;:.]\s*|\b(?:and|but|while|whereas)\s+)"
+                              r"([A-Z])(?=\s*(?:[:=]|(?:increased|rose|fell|decreased|was|had|showed)\b))",text)
+        x,y=letter_codes(a),letter_codes(b)
+        if len(x)>=2 and sorted(x)==sorted(y) and x!=y:
+            return "group_assignment_changed"
+    def clauses(text):
+        return [int(bool(re.search(r"未|非显著|没有|不显著|无显著|\b(?:not|never|without|no)\b",q,re.I)))
+                for q in re.split(r"[,，;；。]|\b(?:but|whereas|while)\b",text) if q.strip()]
+    x,y=clauses(a),clauses(b)
+    if len(x)==len(y)>1 and sum(x)==sum(y) and x!=y:
+        return "negation_changed"
+
+
 class Review:
     def __init__(self, materials):
         self.blocks = {b["locator"]: b["text"] for s in materials["sources"] for b in s["blocks"]}
@@ -209,7 +268,7 @@ class Review:
         return [i for i, name in _references(text) if name == old]
 
     def rewrite(self, before, after):
-        return check_groups(before, after)
+        return check_groups(before, after) or check_statistics(before, after)
 
     def check_evidence(self, slides):
         """Remove prefix-only table/category citations and figure labels counted as data."""
