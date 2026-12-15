@@ -12,6 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from figure_exports import export
+from chart_series import arrange, render_profile, audit_profile, profile_pdf
 from chart_series import series_key, category_runs, audit_series, check_pdf_series
 
 
@@ -66,6 +67,41 @@ def verify_error_column(args):
                             args.n_column, args.lower_column, args.upper_column] if k]
     if len(set(columns)) != len(columns):
         raise ValueError("distinct source columns are required for the group, series, mean, n and uncertainty")
+    if args.error_kind=="CI":
+        # Compare only levels explicitly associated with CI, not other percentages
+        # in assay or unit labels. Opaque column names need no inferred level.
+        levels=set()
+        for role,key in (("lower",args.lower_column),("upper",args.upper_column),("label",args.ci_label)):
+            normalized=unicodedata.normalize("NFKC",key or "").casefold().replace("_"," ")
+            normalized=re.sub(r"(?<![a-z0-9])c\.\s*i\.(?![a-z])","ci",normalized)
+            # Reject a spread explicitly identified as SD or SE. Do not
+            # reinterpret arbitrary abbreviations in a measured variable name.
+            spread=r"(?:\b(?:sd|se|sem|standard deviation|standard error(?: of the mean)?)\b|标准差|标准误差?)"
+            if re.search(r"(?:[+±−-]|加|减|\b(?:lower|upper)\b)\s*"+spread,normalized) or re.fullmatch(
+                    spread+r"(?:\s*(?:lower|upper|下限|上限))?",normalized.strip()):
+                raise ValueError("上下限或图例明确标注 SD 或 SE，不能作为置信区间。")
+            # A confidence interval and a prediction or posterior interval can
+            # share a numerical level while expressing different uncertainties.
+            if (re.search(r"\b(?:prediction|predictive|credible|credibility)\s+(?:intervals?|bounds?|limits?)\b"
+                          r"|预测区间|贝叶斯可信区间|后验可信区间",normalized)
+                    or re.search(r"\d\s*%\s*(?:pi|cri|hdi)\b|\b(?:pi|cri|hdi)\s*[(：:]?\s*\d+(?:\.\d+)?\s*%",normalized)):
+                raise ValueError("区间类型与 CI 不一致，不能把预测区间或后验区间标为置信区间。")
+            phrase=r"(?:\b(?:ci|lcl|ucl)\b|(?:(?:lower|upper)\s+)?confidence\s+(?:intervals?|limits?|bounds?)\b|置信区间|置信上限|置信下限)"
+            pct=r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%"
+            for pattern in (pct+r"\s*"+phrase, phrase+r"(?:\s+(?:lower|upper|low|high|l|u)\b)?\s*[:(]?\s*"+pct):
+                for val in re.findall(pattern,normalized):
+                    level=Decimal(val)
+                    if not 0<level<100:
+                        raise ValueError("区间置信水平必须在 0% 至 100% 之间。")
+                    levels.add(level)
+            if role=="label":
+                continue
+            low=bool(re.search(r"\b(?:lower|low|lcl)\b|\bci\s+l\b|下限|下界",normalized))
+            high=bool(re.search(r"\b(?:upper|high|ucl)\b|\bci\s+u\b|上限|上界",normalized))
+            if (role=="lower" and high and not low) or (role=="upper" and low and not high):
+                raise ValueError(f"列 {key!r} 与指定的区间上下限方向冲突。")
+        if len(levels)>1:
+            raise ValueError("区间上下限与图例中的置信水平不一致，请按来源确认。")
     if not args.error_column:
         return
     name = unicodedata.normalize("NFKC", args.error_column).strip().casefold()
@@ -88,7 +124,7 @@ def number(cell):
     cell = str(cell).strip()
     if cell.lower() in MISSING:
         return None
-    value = float(cell)
+    value = float(cell.replace("−","-"))
     if not math.isfinite(value):
         raise ValueError(f"non-finite data value: {cell}")
     return value
@@ -246,6 +282,9 @@ def read_groups(args, excluded=None, workbook=None):
     if not groups:
         raise ValueError("no data records")
     order = args.order or list(groups)
+    if args.order and series and getattr(args,"chart_type","point")=="bar":
+        if set(order)==set(pair[0] for pair in keys.values()) and len(set(order))==len(order):
+            order=[label for category in order for label,pair in keys.items() if pair[0]==category]
     if set(order) != set(groups) or len(order) != len(groups):
         raise ValueError("order must name each group exactly once")
     result = []
@@ -282,7 +321,7 @@ def read_groups(args, excluded=None, workbook=None):
                         observed.append(unit["mean_source_unit"])
             n = len(observed)
             mean = statistics.mean(observed) if n else None
-            error = statistics.stdev(observed) if n >= 2 else None
+            error = statistics.stdev(observed) if n >= 2 and args.error_kind!="NONE" else None
             if error is not None and args.error_kind == "SE":
                 error /= math.sqrt(n)
         else:
@@ -373,7 +412,7 @@ def paired_difference(groups, args):
         raise ValueError("no complete pairs for the requested before/after conditions")
     n = len(differences)
     mean = statistics.mean(differences)
-    error = statistics.stdev(differences) if n > 1 else None
+    error = statistics.stdev(differences) if n > 1 and args.error_kind!="NONE" else None
     if error is not None and args.error_kind == "SE":
         error /= math.sqrt(n)
     return dict(group=f"{after} − {before}", n=n, mean=mean, error=error,
@@ -438,7 +477,8 @@ def read_comparisons(args, rows):
             if any(r[k].lower() in MISSING | {"unknown", "unspecified", "?", "不详", "未知"}
                    for k in ("test", "adjustment")):
                 raise ValueError(f"missing test or adjustment at {loc}")
-            m = re.fullmatch(r"(<=|>=|[=<>]?)\s*((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)", r["p_value"])
+            annotation=re.sub(r"^[Pp]\s*(?=[=<>≤≥])","",r["p_value"])
+            m = re.fullmatch(r"(<=|>=|[=<>≤≥]?)\s*((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)", annotation)
             if not m or len(r["p_value"]) > 48:
                 raise ValueError(f"invalid P at {loc}")
             op, raw = m.groups()
@@ -449,7 +489,7 @@ def read_comparisons(args, rows):
             if not 0 <= value <= 1 or (op == "<" and value == 0) or (op == ">" and value == 1):
                 raise ValueError(f"P outside valid range at {loc}")
             a, b = [rows[i-1] for i in indices]
-            p_label = "P" + ("" if op else "=") + r["p_value"]
+            p_label = "P" + ("" if op else "=") + annotation
             label = f"{a['group']} vs {b['group']}   |   {r['test']}   |   {r['adjustment']}   |   {p_label}"
             comparisons.append(dict(r, source=path.name, line=reader.line_num, indices=indices,
                                     left_rows=a["rows"], right_rows=b["rows"], label=label,
@@ -461,6 +501,8 @@ def read_comparisons(args, rows):
 
 def make_svg(rows, args, comparisons=()):
     display = numeric_labels(rows)
+    if rows and rows[0].get("matrix_layout"):
+        return render_profile(rows,args,comparisons,display)
     values = [r[key] for r in rows if r["mean"] is not None
               for key in ("mean","lower","upper") if r[key] is not None]
     if not values:
@@ -508,7 +550,13 @@ def make_svg(rows, args, comparisons=()):
             height += 32
     for comparison in comparisons:
         width = max(width, label_width(comparison["label"]) + 48)
+    # Add inter-category space only. Do not take space from interval labels.
+    extra = 32 if len(runs)>1 and any(a<b for _,a,b in runs) else 0
+    width += extra*max(0,len(runs)-1)
     right, top, bottom = width-32, 86+reserve, 300+reserve
+    pitch = (right-left-extra*max(0,len(runs)-1))/len(rows)
+    def center(j):
+        return left + (j-.5)*pitch + extra*sum(end<j for _,_,end in runs)
     def y(v):
         return bottom - (v/step-low) * (bottom-top)/(high-low)
     svg = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", width=str(width), height=str(height),
@@ -517,8 +565,8 @@ def make_svg(rows, args, comparisons=()):
         w, h = args.canvas_mm
         if not all(math.isfinite(x) and x > 0 for x in (w, h)) or w*h*(args.dpi/25.4)**2 > 80000000:
             raise ValueError("check physical canvas and resolution")
-        svg.set("width", f"{w:g}mm")
-        svg.set("height", f"{h:g}mm")
+        svg.set("width", f"{w:.12g}mm")
+        svg.set("height", f"{h:.12g}mm")
     def item(tag, **attrs):
         return ET.SubElement(svg, tag, {k.replace("_", "-"):str(v) for k,v in attrs.items()})
     svg.set("data-scale", str((bottom-top)/(step*(high-low))))
@@ -538,9 +586,14 @@ def make_svg(rows, args, comparisons=()):
         convention = "Weighted mean" if args.error_kind == "NONE" else "Weighted mean ± " + args.error_kind
         if args.weight_kind == "relative" and args.error_kind != "NONE":
             convention = "Weighted mean (uncertainty unspecified)"
-    if args.mode=="summary" and args.error_kind=="NONE":
-        convention="Reported mean; uncertainty not reported"
-    text(left,59,f"{args.unit}   |   {convention}",14,"start")
+    if args.error_kind=="NONE" and not args.weight:
+        convention="Reported mean" if args.mode=="summary" else "Mean"
+    if args.error_kind=="CI" and any(r.get("asymmetric") for r in rows):
+        convention+="   |   Asymmetric bounds as reported"
+    title_unit=(args.y_label+" ("+args.unit+")") if args.y_label else args.unit
+    text(left,59,f"{title_unit}   |   {convention}",14,"start")
+    if args.x_label:
+        text((left+right)/2,height-6,args.x_label,13,id="x-title")
     sections.append((len(svg),"series_key"))
     cursor = left
     for name, style in series.items():
@@ -550,7 +603,7 @@ def make_svg(rows, args, comparisons=()):
     # One lane per reported test keeps intersecting and nested spans separate.
     for lane, entry in enumerate(comparisons):
         sections.append((len(svg),f"test_{lane+1}"))
-        a,b = [(left+(right-left)*(j-.5)/len(rows)) for j in entry["indices"]]
+        a,b = [center(j) for j in entry["indices"]]
         yy = 87 + legend_height + 40*lane
         key = entry["svg_id"]
         text(width/2, yy-6, entry["label"], 13, id=key+"_text")
@@ -565,7 +618,7 @@ def make_svg(rows, args, comparisons=()):
     note_count = 0
     for i,row in enumerate(rows,1):
         sections.append((len(svg),f"observation_{i}"))
-        x=left+(right-left)*(i-0.5)/len(rows)
+        x=center(i)
         mean=row["mean"]
         if not series:
             text(x,bottom+24,row["group"],id=f"group-{i}")
@@ -602,8 +655,7 @@ def make_svg(rows, args, comparisons=()):
             text(x,bottom+(23 if series else 46)+j*16,warning,11,id=f"note{j}-{i}",**attrs)
     sections.append((len(svg),"categories"))
     for name, start, end in runs:
-        pitch = (right-left)/len(rows)
-        x1, x2 = left + (start-1)*pitch, left + end*pitch
+        x1, x2 = center(start)-pitch/2, center(end)+pitch/2
         yy = bottom + 17 + 16*note_count
         item("line",x1=x1+7,x2=x2-7,y1=yy,y2=yy,stroke="#9DADB5")
         text((x1+x2)/2, yy+21, name, 15, id=f"category_{start}")
@@ -616,7 +668,7 @@ def make_svg(rows, args, comparisons=()):
         import pymupdf
         factor = min(w/width, h/height)*72/25.4 if args.canvas_mm else 1
         floor = min(15, math.ceil(target/factor*10)/10)
-        cell = (right-left)/len(rows)
+        cell = pitch
         for el in svg.findall("text"):
             size = float(el.get("font-size"))
             if size >= floor:
@@ -635,6 +687,11 @@ def make_svg(rows, args, comparisons=()):
     for (start,name),(stop,_) in zip(sections,sections[1:]+[(len(children),"")]):
         if stop>start:
             group=ET.SubElement(svg,"g",id="layer_"+name)
+            if name.startswith("observation_"):
+                row=rows[int(name.split("_")[-1])-1]
+                group.set("data-source",row.get("source",""))
+                group.set("data-group",row["group"])
+                group.set("data-rows",",".join(map(str,row["rows"])))
             for element in children[start:stop]:
                 identifier = element.get("id", "")
                 if identifier.startswith("value-"):
@@ -666,7 +723,7 @@ def svg_signatures(root, count):
 def audit_marks(path, groups):
     try:
         return _audit_marks(path, groups)
-    except (ValueError, TypeError, KeyError, ET.ParseError, OverflowError) as exc:
+    except (ValueError, TypeError, KeyError, ET.ParseError, ArithmeticError, AttributeError, IndexError) as exc:
         return dict(ok=False, failed=["invalid SVG"], groups=[], reason=str(exc))
 
 
@@ -684,7 +741,15 @@ def _audit_marks(path, groups):
         failed.append("invalid scale")
     if groups and signatures[0] != groups[0].get("axis_sha256", signatures[0]):
         failed.append("axis or document changed")
+    profile=groups and groups[0].get("matrix_layout")
     for i,g in enumerate(groups,1):
+        if profile:
+            if signatures[i]!=g.get("marks_sha256",signatures[i]):
+                failed.append(g["group"])
+            index.append(dict(group=g["group"],source_rows=g["rows"],source_fields=g["source_fields"],
+                              **({"worksheet":g["worksheet"]} if "worksheet" in g else {}),
+                              svg_ids=[key for key in marks if key.endswith(f"-{i}") or key==f"mean-{i}_core"]))
+            continue
         if g.get("series"):
             group = marks.get(f"note0-{i}")
             good = group is not None
@@ -724,13 +789,28 @@ def _audit_marks(path, groups):
         index.append(dict(group=g["group"],source_rows=g["rows"],source_fields=g.get("source_fields",{}),
                           **({"worksheet":g["worksheet"]} if "worksheet" in g else {}),
                           svg_ids=[key for key in marks if key.endswith(f"-{i}")]))
-    failed.extend(audit_series(root, marks, groups, index))
-    return dict(ok=not failed,failed=failed,groups=index)
+    failed.extend(audit_profile(root,marks,groups,index,display) if profile else audit_series(root,marks,groups,index))
+    # Both directions are explicit, including many-to-one replicates, shared
+    # comparison brackets and two-endpoint line segments.
+    reverse={}
+    for ordinal,(item,g) in enumerate(zip(index,groups),1):
+        layer=f"layer_observation_{ordinal}"
+        if layer in marks and layer not in item["svg_ids"]:
+            item["svg_ids"].append(layer)
+        item["source"]=g.get("source")
+        if g.get("source_cells"):
+            item["source_cells"]=g["source_cells"]
+        for k in item["svg_ids"]:
+            reverse.setdefault(k,[]).append(item["group"])
+    return dict(ok=not failed,failed=failed,groups=index,svg_to_groups=reverse)
 
 
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source",type=Path)
+    ap.add_argument("--chart-type",choices=["point","bar","line"],default="point")
+    ap.add_argument("--x-label",help="axis label and unit for a bar or quantitative line chart")
+    ap.add_argument("--y-label",help="measured variable, without the y unit")
     ap.add_argument("--sheet")
     ap.add_argument("--header-row",type=int, help="1-based header row in an XLSX sheet (default 1)")
     ap.add_argument("--mode",choices=["raw","summary"],required=True)
@@ -764,16 +844,20 @@ def main(argv=None):
         raise ValueError("--sheet and --header-row require an XLSX source")
     if args.header_row is not None and not 1 <= args.header_row <= 1048576:
         raise ValueError("--header-row must be an XLSX row number starting at 1")
+    if args.chart_type=="line" and (args.paired_change or args.order):
+        raise ValueError("折线按数值横轴从小到大连接，不能指定分类组序或把单次配对差当时间序列")
+    if args.group==args.value or (args.subject and args.subject in (args.group,args.value)):
+        raise ValueError("组别、观测值与独立样本编号需分别指定列。")
     if args.series and args.series in (args.group,args.value,args.subject):
         raise ValueError("series requires a column distinct from group, value and subject")
     if args.comparisons and (args.paired_change or args.where):
         ap.error("comparisons need the original unfiltered group endpoints")
-    if args.weight and (args.mode != "raw" or args.subject or args.weight in (args.value, args.group)):
+    if args.weight and (args.mode != "raw" or args.subject or args.weight in (args.value, args.group,args.series)):
         ap.error("weights need a distinct raw column and cannot be combined with --subject")
     if args.error_kind=="NONE" and args.error_column:
         ap.error("NONE conflicts with an error column")
-    if not args.weight and ((args.error_kind == "NONE" and args.mode=="raw") or args.weight_kind == "frequency"):
-        ap.error("mean-only or frequency mode requires --weight")
+    if not args.weight and args.weight_kind == "frequency":
+        ap.error("frequency mode requires --weight")
     if args.subject and args.mode != "raw":
         ap.error("--subject applies to raw observations only")
     if args.paired_change and not args.subject:
@@ -810,6 +894,27 @@ def main(argv=None):
         row["error_kind"] = args.error_kind
         row["unit"] = args.unit
         row["source"] = args.source.name
+    if args.error_kind=="CI":
+        for row in rows:
+            a,b,m=row["lower"],row["upper"],row["mean"]
+            if None not in (a,b,m):
+                row["asymmetric"]=not math.isclose(m-a,b-m,rel_tol=1e-10)
+                row["contains_zero"]=a<=0<=b
+    # Preserve the caller's sequence in a point graph. Use column groups only
+    # when each category is contiguous and has a consistent series order.
+    grouped_ci=False
+    if args.chart_type=="point" and args.series and args.error_kind=="CI":
+        runs=list(category_runs(rows))
+        grouped_ci=(len(runs)>1 and len({name for name,_,_ in runs})==len(runs)
+                    and all(start<end for _,start,end in runs) and
+                    all(None not in (r["mean"],r["n"],r["lower"],r["upper"]) for r in rows))
+        if grouped_ci:
+            key=list(series_key(rows))
+            grouped_ci=all([r["series"] for r in rows[start-1:end]]==key for _,start,end in runs)
+    if args.chart_type in ("line","bar") or grouped_ci:
+        arrange(rows,args.chart_type)
+        for row in rows:
+            row["matrix_layout"]=True
     comparisons = read_comparisons(args, rows)
     svg=make_svg(rows,args,comparisons)
     signatures = svg_signatures(ET.fromstring(svg), len(rows))
@@ -819,8 +924,8 @@ def main(argv=None):
     (args.out/"figure.svg").write_bytes(svg)
     export(args.out/"figure.svg",args.dpi)
     method=("Sample SD (n−1)" if args.error_kind=="SD" else "SE = sample SD / sqrt(n)") if args.mode=="raw" else "Reported summaries"
-    if args.mode=="summary" and args.error_kind=="NONE":
-        method="Reported mean; uncertainty not reported"
+    if args.error_kind=="NONE":
+        method="Reported mean. Uncertainty not plotted" if args.mode=="summary" else "Arithmetic mean. Uncertainty not plotted"
     if args.weight:
         method = f"Weighted mean = sum(w x) / sum(w), w = {args.weight}."
         if args.weight_kind == "frequency":
@@ -879,14 +984,27 @@ def main(argv=None):
         for entry in comparisons:
             notes.append(f"- {entry['source']} line {entry['line']}: {entry['label']} "
                          f"({entry['left_rows']} vs {entry['right_rows']})")
+    if args.error_kind=="CI":
+        notes.extend(["","Intervals use the reported lower and upper endpoints without centering or symmetrizing."])
+        for r in rows:
+            if "asymmetric" in r:
+                desc="asymmetric" if r["asymmetric"] else "symmetric"
+                zero="includes zero" if r["contains_zero"] else "excludes zero"
+                notes.append(f"- {r['group']}: {desc}, {zero}.")
     series = series_key(rows)
     if series:
         notes.extend(["", f"Series: {args.series}."])
         for label, item in series.items():
             notes.append(f"- {label}: {item['color']}, {item['marker']}. SVG: {item['svg_id']}.")
+    if args.chart_type in ("line","bar"):
+        notes.extend(["","Chart type: "+args.chart_type+". Horizontal axis: "+(args.x_label or args.group)+".",
+                      "Numeric positions use the original x values. Adjacent points in a series connect only across consecutive observed categories. No interpolation." if args.chart_type=="line" else
+                      "Bars extend from zero. Order follows supplied categories or first occurrence. Missing cells remain empty."])
     (args.out/"notes.md").write_text("\n".join(notes)+"\n",encoding="utf-8")
     (args.out/"statistics.json").write_text(json.dumps(dict(unit=args.unit,source=args.source.name,
                                                      source_unit=args.source_unit or args.unit,scale=args.scale,
+                                                     chart_type=args.chart_type,x_label=args.x_label,y_label=args.y_label,
+                                                     ci_label=args.ci_label if args.error_kind=="CI" else None,
                                                      error_kind=args.error_kind,groups=rows,series_key=series,unit_check=conversion_check,
                                                      independent_unit=args.subject, paired_change=args.paired_change,
                                                      weight=args.weight, weight_kind=args.weight_kind if args.weight else None,
@@ -905,7 +1023,8 @@ def check_pdf_counts(svg, page, spans, groups):
     checks = []
     for i, group in enumerate(groups, 1):
         note = svg.find(f".//*[@id='note0-{i}']")
-        label = "n not reported" if group["n"] is None else f"n = {group['n']}"
+        label = (("n = NR" if group.get("matrix_layout") else "n not reported")
+                 if group["n"] is None else f"n = {group['n']}")
         matches = []
         if note is not None:
             x = dx + scale * float(note.get("x"))
@@ -939,19 +1058,23 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
                 or spec.keys() - {"interval_chart","constraints"}):
             raise InputIssue("constraint_conflict", "绘图计划只接受 interval_chart 和可选的 constraints 对象。")
         if "interval_chart" in case and spec["interval_chart"] != case["interval_chart"]:
-            raise InputIssue("constraint_conflict", "绘图计划不能覆盖工单已有的 interval_chart。")
+            existing=case["interval_chart"]
+            wanted=spec["interval_chart"]
+            if (not isinstance(existing,dict) or any(k not in wanted or wanted[k]!=v for k,v in existing.items())
+                    or set(wanted)-set(existing)-{"chart_type","x_label","y_label"}):
+                raise InputIssue("constraint_conflict", "绘图计划不能覆盖工单已有的 interval_chart。")
         constraints = case.get("constraints", {})
         new_constraints = spec.get("constraints", {})
         for field, value in new_constraints.items():
             if field in constraints and value != constraints[field]:
                 raise InputIssue("constraint_conflict", f"绘图计划与工单的 {field} 要求冲突。")
-            if field not in constraints and field not in {"canvas_mm","formats","min_font_pt","dpi","min_dpi"}:
+            if field not in constraints and field not in {"canvas_mm","canvas_px","formats","min_font_pt","dpi","min_dpi"}:
                 raise InputIssue("constraint_conflict", f"无法执行计划中的额外约束 {field}。")
         case = dict(case, interval_chart=spec["interval_chart"],constraints={**constraints, **new_constraints})
     config = case.get("interval_chart")
     if not isinstance(config, dict):
         raise InputIssue("constraint_conflict", "interval_chart 需要表格列映射对象。")
-    options = {"sheet","header_row","mode","group","value","unit","title","subject","error_kind","error_column","n_column",
+    options = {"chart_type","x_label","y_label","sheet","header_row","mode","group","value","unit","title","subject","error_kind","error_column","n_column",
                "lower_column","upper_column","ci_label","records_key","source_unit","scale","order","where","dpi",
                "paired_change","weight","weight_kind","series"}
     if config.keys() - options - {"source","comparisons"}:
@@ -971,13 +1094,24 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
         argv.extend(["--comparisons", str(table)])
         sources.append(table)
     constraints = case.get("constraints", {})
-    if "dpi" in constraints and "dpi" in config and int(config["dpi"]) != int(constraints["dpi"]):
+    if "dpi" in constraints and "dpi" in config and config["dpi"] != constraints["dpi"]:
         raise InputIssue("constraint_conflict", "绘图配置的 dpi 与工单约束冲突。")
     argv.extend(["--min-font-pt", str(constraints.get("min_font_pt", 0))])
     opts = {"dpi":constraints.get("dpi", 300), **config}
     if opts.get("weight"):
         opts.setdefault("error_kind","NONE")
-    opts["dpi"] = max(int(opts["dpi"]), int(constraints.get("min_dpi", 72)))
+    from kernel.reliability import resolve_dpi
+    opts["dpi"]=resolve_dpi(dict(constraints,dpi=config["dpi"]) if "dpi" in config else constraints,300,1200,72)
+    px = constraints.get("canvas_px")
+    if "canvas_px" in constraints:
+        if not (isinstance(px,list) and len(px)==2 and all(type(v) is int and v>0 for v in px)
+                and px[0]*px[1]<=80000000 and 72<=opts["dpi"]<=1200):
+            raise InputIssue("constraint_conflict","canvas_px 需要两个正整数，面积不超过 8000 万像素，dpi 在 72 至 1200 之间。")
+        mm = constraints.get("canvas_mm")
+        if "canvas_mm" in constraints and not (isinstance(mm,list) and len(mm)==2 and
+                all(type(a) in (int,float) and a>0 and abs(a*opts["dpi"]/25.4-b)<=.5 for a,b in zip(mm,px))):
+            raise InputIssue("constraint_conflict","毫米尺寸与像素、dpi 不能同时满足。")
+        constraints=dict(constraints,canvas_mm=[x*25.4/opts["dpi"] for x in px])
     if "canvas_mm" in constraints:
         canvas = constraints["canvas_mm"]
         if not isinstance(canvas,list) or len(canvas)!=2:
@@ -994,7 +1128,8 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     stats = json.loads((output/"statistics.json").read_text(encoding="utf-8"))
     groups = stats["groups"]
     required_values = ("mean",) if stats["error_kind"] == "NONE" else ("mean","lower","upper")
-    missing = [dict(group=g["group"],reason="missing mean or complete interval")
+    missing = [dict(group=g["group"],reason="missing mean or complete interval",
+                    source_rows=g["rows"],missing_rows=g.get("missing_rows",[]))
                for g in groups if any(g[k] is None for k in required_values)]
     missing_counts = [dict(group=g["group"], column=g["n_column"], source_rows=g["rows"],
                            reason="missing reported sample count")
@@ -1003,6 +1138,22 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     if stats["unit_check"]["verification"]=="manual_review":
         missing.append(dict(reason="unverified unit conversion",detail=stats["unit_check"]))
     paths = ["figure.svg","figure.pdf","figure.png"]
+    raster_size = None
+    if px:
+        path = output/"figure.png"
+        bitmap = pymupdf.Pixmap(str(path))
+        raster_size = [bitmap.width,bitmap.height]
+        if raster_size!=px and all(0<=x-y<=1 for x,y in zip(raster_size,px)):
+            with pymupdf.open(output/"figure.pdf") as doc:
+                rect = doc[0].rect
+                if all(abs(a*opts["dpi"]/72-b)<.05 for a,b in zip((rect.width,rect.height),px)):
+                    # MuPDF rounds bounds outwards. Copy the exact area without scaling the chart.
+                    bounded=pymupdf.Pixmap(bitmap.colorspace,pymupdf.IRect(0,0,*px),bitmap.alpha)
+                    bounded.copy(bitmap,bounded.irect)
+                    bounded.set_dpi(opts["dpi"],opts["dpi"])
+                    bounded.save(str(path))
+                    back=pymupdf.Pixmap(str(path))
+                    raster_size=[back.width,back.height]
     requested = {str(fmt).lower().lstrip(".") for fmt in constraints.get("formats",[])}
     for fmt in sorted(requested & {"tif","tiff"}):
         try:
@@ -1024,7 +1175,10 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
         spans = [s for line in lines for s in line["spans"] if s["text"].strip()]
         min_font = min((s["size"] for s in spans),default=0)
         count_checks = check_pdf_counts(svg_root, doc[0].rect, spans, groups)
-        series_check = check_pdf_series(svg_root, doc[0], groups)
+        series_check = (profile_pdf(svg_root,doc[0],groups) if groups[0].get("matrix_layout")
+                        else check_pdf_series(svg_root, doc[0], groups))
+        font_info=[dict(name=f[3],embedded=bool(doc.extract_font(f[0])[3])) for f in doc[0].get_fonts()]
+        vector_count=len(doc[0].get_drawings())
         comparison_checks = []
         boxes = []
         for test in stats["comparisons"]:
@@ -1040,6 +1194,8 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     pix = pymupdf.Pixmap(str(output/"figure.png"))
     checks = {"svg": svg_root.tag.endswith("svg"), "pdf_pages":pages,
               "page_mm":size_mm, "png_pixels":[pix.width,pix.height], "dpi":opts["dpi"]}
+    checks.update(chart_type=stats["chart_type"],pdf_fonts=font_info,pdf_vector_paths=vector_count,
+                  raster_colorspace=pix.colorspace.name,raster_dpi=[pix.xres,pix.yres])
     checks["comparisons"] = comparison_checks
     if series_check:
         checks["series"] = series_check
@@ -1055,8 +1211,18 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     checks["min_font_pt"] = round(min_font,3)
     checks["font_ok"] = min_font+0.01 >= float(constraints.get("min_font_pt",0))
     checks["unit_check"]=stats["unit_check"]
-    checks["binding"] = audit_marks(output/"figure.svg",groups)
+    binding=checks["binding"] = audit_marks(output/"figure.svg",groups)
+    if binding["ok"]:
+        for test in stats["comparisons"]:
+            for k in (test["svg_id"],test["svg_id"]+"_text"):
+                binding["svg_to_groups"][k]=[groups[i-1]["group"] for i in test["indices"]]
+                for i in test["indices"]:
+                    binding["groups"][i-1]["svg_ids"].append(k)
     checks["size_ok"] = all(abs(float(x)-y)<0.02 for x,y in zip(constraints.get("canvas_mm",size_mm),size_mm))
+    if px:
+        checks["actual_pixels"]=raster_size
+        checks["requested_pixels"]=px
+        checks["size_ok"]=checks["size_ok"] and raster_size==px
     artifacts = {"editable":paths[0],"exports":[{"path":p,"format":Path(p).suffix[1:]} for p in paths],
                  "previews":["figure.png"],"statistics":"statistics.json","notes":"notes.md",
                  "recipe":"chart_recipe.json"}
@@ -1065,6 +1231,14 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
                    for f in sources]
     case_files = {f.name: hashlib.sha256(f.read_bytes()).hexdigest()
                   for f in (root/"case.json", root/"task.md") if f.is_file()}
+    if binding["ok"]:
+        source_index={}
+        for g,location in zip(groups,binding["groups"]):
+            g["svg_ids"]=location["svg_ids"]
+            for loc in g["rows"]:
+                source_index.setdefault(str(loc),[]).append(g["group"])
+        binding["source_to_groups"]=source_index
+        binding["source_file"]=source_info[0]
     changes = [{"what":"按列映射读取原始观测并计算分组统计。" if config["mode"]=="raw"
                 else "按列映射采用工作表报告的汇总量，保留误差定义。","source":source_info[0]["file"],
                 "recipe":"chart_recipe.json","source_unit":stats["source_unit"],"unit":stats["unit"],
@@ -1072,12 +1246,15 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     from kernel.contract import plan, CORE_FIELDS, DELIVERIES, delivery_value
     contents = {"artifacts":artifacts,"figure":artifacts,"export":checks,"export_checks":checks,"sources":source_info,"numerics":groups, "comparisons":stats["comparisons"],
                 "legend":{"groups":[g["group"] for g in groups],"unit":stats["unit"],"error_kind":stats["error_kind"],
-                          "series_column":stats["series"],"series":stats["series_key"]},
+                          "series_column":stats["series"],"series":stats["series_key"],"chart_type":stats["chart_type"],
+                          "ci_label":stats["ci_label"],"x_label":stats["x_label"],"y_label":stats["y_label"]},
                 "uncertainty":missing,"notes":"notes.md"}
     contents.update({
         "editable_source":artifacts["editable"], "可编辑源文件":artifacts["editable"],
         "exports":artifacts["exports"], "导出件":{"files":artifacts["exports"],"checks":checks},
-        "data_mapping":groups, "source_mapping":groups,
+        "data_mapping":groups, "source_mapping":groups, "evidence_map":binding, "citations":groups,
+        "statistics":stats, "quality":checks, "statistical_annotations":dict(
+            groups=groups,comparisons=stats["comparisons"],error_kind=stats["error_kind"]),
         "来源与修改记录":{"sources":source_info,"change_log":changes,"mapping":"statistics.json"},
         "change_log":changes,
     })
@@ -1098,9 +1275,34 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
             mapped.append(key)
     fields = len(case.get("output_contract", []))
     missing_formats = sorted(requested - {Path(p).suffix[1:] for p in paths})
+    if stats["chart_type"]=="line":
+        # Coincident observations remain at their true coordinates. Flag them
+        # and retain the complete numeric table instead of moving the data.
+        symbols=[(int(n.get("id").split("-")[1]),float(n.get("cx")),float(n.get("cy")),float(n.get("r")))
+                 for n in svg_root.iter() if re.fullmatch("mean-[0-9]+",n.get("id",""))]
+        checks["overlapping_points"]=[dict(groups=[groups[a-1]["group"],groups[b-1]["group"]],
+                                            ids=[f"mean-{a}",f"mean-{b}"]) for j,(a,x,y,r) in enumerate(symbols)
+                                       for b,u,v,s in symbols[:j] if math.hypot(u-x,v-y)<r+s]
+        if checks["overlapping_points"]:
+            with (output/"notes.md").open("a",encoding="utf-8") as note:
+                note.write("\nCoincident or overlapping points retain original coordinates. Read exact values in the table.\n")
+                for row in checks["overlapping_points"]:
+                    note.write("- "+" / ".join(row["groups"])+"\n")
+    if any(abs(d-opts["dpi"])>1 for d in checks["raster_dpi"]):
+        missing.append(dict(reason="PNG resolution mismatch",observed=checks["raster_dpi"]))
     if not checks["font_ok"]:
         missing.append({"reason":"PDF text below minimum point size","observed":checks["min_font_pt"]})
-    incomplete_pairs = bool(stats["paired_change"] and any(row["n"]<2 for row in groups))
+    # “可信区间” is used for both confidence and credible intervals in Chinese.
+    # With no explicit type in the headers retain the supplied bounds for review.
+    unclear_ci=[]
+    if opts.get("error_kind")=="CI":
+        for name in ("lower_column","upper_column"):
+            header=unicodedata.normalize("NFKC",str(opts.get(name,""))).replace("_"," ")
+            if "可信区间" in header and not re.search(r"置信区间|\bci\b|confidence interval",header,re.I):
+                unclear_ci.append(header)
+    if unclear_ci:
+        missing.append(dict(reason="ambiguous interval type",headers=unclear_ci))
+    incomplete_pairs = bool(stats["paired_change"] and stats["error_kind"]!="NONE" and any(row["n"]<2 for row in groups))
     incomplete_weights = bool(stats["weight"] and missing)
     ok = len(mapped)==fields and not missing_formats and pages==1 and checks["svg"] and not missing and checks["binding"]["ok"] and checks["size_ok"]
     unhandled = [key for key in case.get("output_contract",[]) if key not in mapped]
@@ -1113,6 +1315,8 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     reason = "按源数据完成统计与导出。" if ok else "工单所需的字段或导出格式未全部满足。"
     if missing and not missing_formats and not unhandled:
         reason = "缺少均值或完整误差，保留原始缺失记录，未补零。"
+    if unclear_ci and not missing_formats and not unhandled:
+        reason = "已按原表保留上下限。请确认“可信区间”是置信区间还是贝叶斯后验区间，详见 uncertainty。"
     if not checks["binding"]["ok"] or not checks["size_ok"]:
         reason = "图元位置或导出尺寸校验失败。"
     if stats["unit_check"]["verification"]=="manual_review":
@@ -1131,12 +1335,15 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
         reason = "PDF 系列名称、位置或颜色未通过回读。请按 export_checks.series 检查图例、图元及标注。"
     if not checks["font_ok"]:
         reason = "PDF 实测字号未达指定下限。请增大画布或分面，勿直接缩印。"
+    if ok and checks.get("overlapping_points"):
+        reason="有均值点重合或靠近。保留真实横纵坐标，具体读数可在下方明细表逐项核对。"
     result.update(case_id=case.get("case_id") or case.get("id") or "unknown",status="success" if ok else "partial",
                   artifacts=artifacts,qa={"independent_unit":stats["independent_unit"]},export_checks=checks,
                   sources=source_info,comparisons=stats["comparisons"],uncertainty=missing, missing_formats=missing_formats,
                   reason_code=None if ok else "constraint_conflict",
                   reason=reason,
                   change_log=changes, case_files=case_files,
+                  recipe_sha256=hashlib.sha256((output/"chart_recipe.json").read_bytes()).hexdigest(),
                   _contract_report={"covered":len(mapped),"fields":fields,"mapped":mapped,"fallback":len(unhandled),"unresolved":unhandled})
     write_json(str(output/"selfcheck.json"),{"ok":ok,"checks":checks})
     write_json(str(output/"result.json"),result)

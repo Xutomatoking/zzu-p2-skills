@@ -34,6 +34,38 @@ def _mechanism_profile(profile):
     return bool(profile.get("qa", {}).get("requires_relations", False))
 
 
+def _resolve_figure_size(profile, constraints):
+    """Use one physical canvas for vector layout, raster export and the recorded DPI."""
+    import math
+    if not isinstance(constraints,dict):
+        raise InputIssue("constraint_conflict","绘图约束须为对象。")
+    if not any(k in constraints for k in ("canvas_px","canvas_mm","dpi","min_dpi")):
+        return profile, constraints
+    cv = profile["canvas"].copy()
+    export = dict(profile.get("exports",{}))
+    from .reliability import resolve_dpi
+    dpi = resolve_dpi(constraints, export.get("dpi",cv.get("dpi",600)))
+    cv["dpi"]=export["dpi"]=dpi
+    cfg=constraints.copy()
+    px=cfg.get("canvas_px")
+    mm=cfg.get("canvas_mm")
+    if "canvas_mm" in cfg and not (isinstance(mm,(list,tuple)) and len(mm)==2 and
+            all(type(n) in (int,float) and math.isfinite(n) and n>0 for n in mm)):
+        raise InputIssue("constraint_conflict","canvas_mm 需要正数宽高。")
+    if "canvas_px" in cfg:
+        if not (isinstance(px,(list,tuple)) and len(px)==2 and
+                all(type(n) is int and n>0 for n in px) and px[0]*px[1]<=80000000):
+            raise InputIssue("constraint_conflict","canvas_px 需要正整数宽高且面积不超过 8000 万像素。")
+        if mm and any(abs(n*dpi/25.4-t)>.5 for n,t in zip(mm,px)):
+            raise InputIssue("constraint_conflict","canvas_mm、canvas_px 与 dpi 不一致，请核对印刷尺寸。")
+        mm=cfg["canvas_mm"]=[v * 25.4 / dpi for v in px]
+    if mm:
+        cv["w_mm"],cv["h_mm"]=mm
+    if cv["w_mm"]*cv["h_mm"]*(dpi/25.4)**2>80000000.1:
+        raise InputIssue("constraint_conflict","实际像素超过 8000 万，请调整画布或分辨率。")
+    return dict(profile,canvas=cv,exports=export), cfg
+
+
 def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                stage: str = "auto", cim_path: str | None = None,
                quiet: bool = False) -> dict:
@@ -89,7 +121,7 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                 else {"items": [], "checked": 0, "passed": 0, "failed": 0,
                       "pass_rate": 1.0, "clean": False})
 
-    constraints = case.get("constraints") or {}
+    profile, constraints = _resolve_figure_size(profile, case.get("constraints") or {})
     title = case.get("title")
     if not title and profile.get("id") in ("p1", "p4"):
         # Only an actual heading may supply the title. A paragraph can be a
@@ -162,6 +194,14 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
         uncertainty.append(dict(item="routes",reason="line_crossings",
             detail="相交处未标为接口，请按两条边的端点和线型复核各自去向。位置以页面左上角为原点，单位为磅。",
             points=qa_report["crossing_points"]))
+    if profile.get("id")=="p3" and use_evidence:
+        qa_report["edge_readback"]=_read_pathway_links(os.path.join(out_dir,"figure.svg"),cim)
+        for row in qa_report["edge_readback"]:
+            if not row["ok"]:
+                problem=dict(item=row["edge"],reason="svg_edge_mismatch",detail=row)
+                uncertainty.append(problem)
+                val["issues"].append(problem)
+                val["ok"]=False
     if profile.get("id") == "p1":
         hypotheses = [r for r in cim["relations"] if r.get("direction") == "hypothesis"]
         if hypotheses:
@@ -267,6 +307,70 @@ def _build_cim(profile, materials, work_dir, cim_path, stage, quiet):
         return sequence.extract(materials, profile)
     log("extracting CIM with rules", quiet)
     return cim_mod.extract_rules(materials, profile)
+
+
+def _read_pathway_links(path, model):
+    """Compare serialized paths, termini and target boxes with each source-bound statement."""
+    from lxml import etree
+    from math import hypot
+    from collections import defaultdict
+    graph=defaultdict(list)
+    try:
+        for el in etree.parse(str(path)).xpath("//*[@data-el]"):
+            graph[el.get("data-el")].append(el)
+    except (OSError,etree.XMLSyntaxError):
+        pass
+    names={item["id"]:item["label"] for item in model["entities"]}
+    def coords(el):
+        return [tuple(map(float,p.split(","))) for p in el.get("points","").split()]
+    def border(point,box):
+        x,y=point
+        a,b,w,h=[float(box.get(k)) for k in ("x","y","width","height")]
+        return abs(max(a-x,x-a-w,b-y,y-b-h))
+    def unique(k):
+        node,=graph[k]
+        return node
+    rows=[]
+    for e in model["relations"]:
+        if e.get("confidence")!="verified" or e["type"] not in ("activates","inhibits","degrades","translocates"):
+            continue
+        key="e_"+e["id"]
+        bar=e["type"] in ("inhibits","degrades")
+        row=dict(edge=key,source=names.get(e["src"]),target=names.get(e["dst"]),relation=e["type"],
+                 condition=e.get("condition"),locator=(e.get("evidence") or {}).get("locator"),
+                 symbol="bar" if bar else "arrow",ok=False)
+        try:
+            line=unique(key)
+            pts=coords(line)
+            start,end=pts[0],pts[-1]
+            dx,dy=end[0]-pts[-2][0],end[1]-pts[-2][1]
+            length=hypot(dx,dy)
+            if not length:
+                raise ValueError("zero approach")
+            dx,dy=dx/length,dy/length
+            dest=graph["n_"+e["dst"]]
+            if bar:
+                marker=unique(key+"_bar")
+                x,y,u,v=[float(marker.get(k)) for k in ("x1","y1","x2","y2")]
+                terminal=(abs((u-x)*dx+(v-y)*dy)<.08 and hypot(x-u,y-v)>3 and
+                          hypot((x+u)/2-end[0],(y+v)/2-end[1])<.08 and not graph[key+"_head"])
+                attached=any(border((end[0]+dx*i/10,end[1]+dy*i/10),b)<.08 for b in dest for i in range(1,61))
+            else:
+                marker=unique(key+"_head")
+                tip,a,b=coords(marker)
+                terminal=(hypot((a[0]+b[0])/2-end[0],(a[1]+b[1])/2-end[1])<.08 and
+                          (tip[0]-end[0])*dx+(tip[1]-end[1])*dy>1 and not graph[key+"_bar"])
+                attached=any(border(tip,n)<.08 for n in dest)
+            linked=any(border(start,n)<.08 for n in graph["n_"+e["src"]])
+            condition=(not e.get("condition") or e["condition"] in (unique(key+"_lbl").text or ""))
+            row.update(source_bound=linked,target_bound=attached,symbol_bound=terminal,condition_visible=condition,
+                       ok=linked and attached and terminal and condition and
+                          bool(line.get("stroke-dasharray"))==(e["type"]=="translocates") and
+                          line.get("data-cim")==marker.get("data-cim")==e["id"])
+        except (ValueError,KeyError,IndexError,TypeError):
+            row["error"]="missing_or_ambiguous_element"
+        rows.append(row)
+    return rows
 
 
 def _check_hypothesis_arrows(path, links):
@@ -407,7 +511,7 @@ def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
     if "png" in formats or "tiff" in formats:
         png_path = os.path.join(out_dir, "figure.png")
         if pdf_info:
-            png_info = raster.from_pdf(pdf_info["path"], png_path, dpi)
+            png_info = raster.from_pdf(pdf_info["path"], png_path, dpi, target_px=canvas_px)
         else:
             png_info = raster.fallback_png(scene, png_path, dpi, fontset)
         checks["png"] = exportcheck.png_check(png_info, dpi)
@@ -623,16 +727,23 @@ def _caption_md(cim, scene, qa):
     return "\n".join(caption) + "\n"
 
 
-def _labeled_sources(cim):
+def _labeled_sources(cim, scene=None):
     sources = {e["id"]: e for e in cim.get("entities", [])}
     sources.update({note["id"]: note for note in cim.get("abstract_notes", [])})
     for n in cim.get("numerics", []):
         sources[n["id"]] = {"label": f"{n.get('value', '')} {n.get('unit', '')}".strip(), "source": n.get("source")}
+    if scene and scene.get("meta",{}).get("profile")=="p5":
+        from .sequence import _aligned_readings
+        readings = _aligned_readings(cim)
+        for item in scene["items"]:
+            ident = item.get("cim")
+            if (ident in readings and item.get("s")==readings[ident] and " = " in item["s"]):
+                sources[ident]["label"] = item["s"] + " (converted to mm)"
     return sources
 
 
 def _provenance(cim: dict, scene: dict, materials: dict) -> dict:
-    ent = _labeled_sources(cim)
+    ent = _labeled_sources(cim, scene)
     rel = {r["id"]: r for r in cim.get("relations", [])}
     drawn = set(scene.get("provenance", {}).values())
     checked = {eid: ev_mod.verify(e.get("source"), materials)["ok"] for eid, e in ent.items() if eid in drawn}
@@ -665,7 +776,7 @@ def _elements_md(cim: dict, scene: dict) -> str:
     lines = ["# Element table", "",
              "| element | label | locator | quote |", "|---|---|---|---|"]
     prov = scene.get("provenance", {})
-    ents = _labeled_sources(cim)
+    ents = _labeled_sources(cim, scene)
     rels = {r["id"]: r for r in cim.get("relations", [])}
     for element, cim_id in sorted(prov.items()):
         if cim_id in ents:

@@ -105,6 +105,71 @@ def _load_one(path: str, index: int, warnings: list, verbatim_csv=False, pdf_tab
 
 
 # --------------------------------------------------------------------- pdf
+def _inline_statistics(raw, details):
+    """Restore separately positioned statistics only inside a unique same-line gap."""
+    # Text in a PDF may have been appended in a later editing pass. Avoid
+    # sorting columns or attaching a detached table cell to a claim.
+    candidates = []
+    cols = {r[5]:i for i,r in enumerate(raw) if r[6]==0}
+    for b in details:
+        if b.get("number") not in cols or len(b.get("lines",[]))!=1:
+            continue
+        idx=cols[b["number"]]
+        text=raw[idx][4].strip()
+        if not re.fullmatch(r"(?:[pPqQ]\s*[=<>≤≥]\s*(?:0?\.\d+|1(?:\.0+)?)|"
+                            r"[+−-]?\d+(?:\.\d+)?\s*(?:%|k?Wh|MW|mW|kg|km|mm|cm|°C))",text):
+            continue
+        candidates.append((idx,text,b["lines"][0]))
+    if not candidates:
+        return raw
+    proposals = {}
+    for b in details:
+        lines=b.get("lines",[])
+        if len(lines)!=2 or b.get("number") not in cols:
+            continue
+        i=cols[b["number"]]
+        left,right=lines
+        if not left.get("spans") or not right.get("spans"):
+            continue
+        if any(t.get("dir",(1,0))[0]<.999 for t in lines):
+            continue
+        y=left["spans"][-1]["origin"][1]
+        if abs(y-right["spans"][0]["origin"][1])>1:
+            continue
+        x1,x2=left["bbox"][2],right["bbox"][0]
+        fields=raw[i][4].rstrip("\n").split("\n")
+        if len(fields)!=2 or len(raw[i][4])<30 or x2-x1<=1:
+            continue
+        for j,txt,line in candidates:
+            if not line.get("spans") or line.get("dir",(1,0))[0]<.999:
+                continue
+            size=left["spans"][-1]["size"]
+            box=line["bbox"]
+            if (abs(y-line["spans"][0]["origin"][1])>min(2,size*.18)
+                    or abs(box[0]-x1)>size*.5 or abs(x2-box[2])>size*.85
+                    or box[0]<x1-1 or box[2]>x2+1):
+                continue
+            if txt[0] in "pPqQ" and not (fields[0].rstrip().endswith((",", ";", "，","；","("))
+                                          and fields[1].lstrip().startswith((")", "）",",",";","."))):
+                continue
+            proposals.setdefault(i,[]).append((j,txt,fields))
+    result=list(raw)
+    removed=set()
+    for i,options in proposals.items():
+        if len(options)!=1:
+            continue
+        j,txt,fields=options[0]
+        if sum(1 for rows in proposals.values() for r in rows if r[0]==j)!=1:
+            continue
+        first=fields[0].rstrip()
+        last=fields[1].lstrip()
+        text=first+("" if first.endswith("(") else " ")+txt+("" if last.startswith((")", "）",",",";",".")) else " ")+last+"\n"
+        r=raw[i]
+        result[i]=(r[0],min(r[1],raw[j][1]),r[2],max(r[3],raw[j][3]),text,*r[5:])
+        removed.add(j)
+    return [r for i,r in enumerate(result) if i not in removed]
+
+
 def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True) -> dict:
     import pymupdf as fitz
     doc = fitz.open(path)
@@ -125,7 +190,9 @@ def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True
         # font size per block for heading detection
         sizes = {}
         try:
-            for blk in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]:
+            details=page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
+            raw = _inline_statistics(raw, details)
+            for blk in details:
                 if blk.get("type") != 0:
                     continue
                 mx = 0.0
@@ -151,7 +218,7 @@ def _load_pdf(path: str, source_id: str, warnings: list, pdf_tables: bool = True
                 "text": text,
                 "bbox": [round(float(x0), 2), round(float(y0), 2),
                          round(float(x1), 2), round(float(y1), 2)],
-                "font_size": round(sizes.get(bi, 0.0), 2),
+                "font_size": round(sizes.get(_bno, 0.0), 2),
                 "kind": "para",
             })
         # tables (best effort; block text keeps working when this fails)
