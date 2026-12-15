@@ -335,6 +335,12 @@ def _migration_evidence(text, sources):
     return None
 
 
+def _notes_body_hash(note):
+    from lxml import etree
+    xml = etree.tostring(note._txBody, method="c14n", exclusive=True, with_comments=False)
+    return hashlib.sha256(xml).hexdigest()
+
+
 def migrate(source, materials, constraints, work_dir):
     """Rebuild a simple source deck on a different master without paraphrasing."""
     from pptx.enum.shapes import PP_PLACEHOLDER as PH
@@ -445,6 +451,13 @@ def migrate(source, materials, constraints, work_dir):
                     notes=note.text if note is not None else "", evidence=dict(
                         locator=locator, source_id=source_id, page=pos, quote=text,
                         char_start=0, char_end=len(text)))
+        if note is not None:
+            row["source_notes_body_sha256"] = _notes_body_hash(note)
+            # Relationship IDs belong to the original notes part. Do not copy them blindly.
+            if note._txBody.xpath(".//@r:*"):
+                warn("notes_relationship_needs_review", detail="讲者备注含关联对象，退回纯文本，需核对链接与格式。")
+            else:
+                spec["_source_notes_body"] = note._txBody
         from .native_frames import read_navigation,external_text_links
         if rich:
             row["scientific_runs"] = spec["scientific_runs"] = rich
@@ -518,6 +531,8 @@ def verify_transfer(native, spec, report):
                            not sh.is_placeholder and sh.has_text_frame and sh.text.strip()
                            for sh in page.notes_slide.shapes),
                       requested_layout=not layout["requested_layout"] or page.slide_layout.name == layout["requested_layout"])
+        if "source_notes_body_sha256" in row:
+            checks["notes_body"] = note is not None and _notes_body_hash(note) == row["source_notes_body_sha256"]
         if row.get("pictures"):
             pictures = {s.shape_id:s for s in pptxout._pictures(page.shapes)}
             slots = {s["original_id"]:s for s in layout["filled"] if s.get("field")=="image" and "original_id" in s}

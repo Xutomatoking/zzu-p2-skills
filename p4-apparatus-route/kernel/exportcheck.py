@@ -122,32 +122,53 @@ def pdf_check(info: dict, scene: dict, expected_mm: tuple) -> dict:
     return result
 
 
-def png_check(info: dict, expected_dpi: int) -> dict:
-    # PNG stores density as pixels-per-metre, so 600 dpi lands on 599.99 -> reads back
-    # as 599.  Accept +/-1 and record the measured value so the report is honest.
-    measured = int(info["dpi"])
-    return {
-        "file": os.path.basename(info["path"]), "bytes": info["bytes"],
-        "width": info["width"], "height": info["height"], "dpi": measured,
-        "dpi_target": int(expected_dpi), "mode": info["mode"], "renderer": info.get("renderer"),
-        "checks": {
-            "dpi_at_least_target": measured >= int(expected_dpi) - 1,
-            "rgb_colorspace": info["mode"] in ("RGB", "RGBA"),
-            "wide_enough": info["width"] >= 600,
-        },
-    }
+def _raster_report(info, dpi, fmt, canvas_px, print_mm):
+    """Read back exported pixels and both density axes independently of the renderer."""
+    from PIL import Image
+    import math
+    with Image.open(info["path"]) as im:
+        im.load()
+        axes = tuple(float(x) for x in im.info.get("dpi",(0,0)))
+        pixels = list(im.size)
+        mode = im.mode
+        checks = {"expected_format": im.format == fmt,
+                  "size_matches_render": pixels == [info["width"],info["height"]],
+                  "dpi_at_least_target": len(axes)==2 and all(v >= dpi-.05 for v in axes),
+                  "rgb_colorspace": mode in ("RGB","RGBA")}
+        compression = im.info.get("compression") if fmt=="TIFF" else None
+    if canvas_px:
+        # An exact pixel order overrides the generic 600 px default, on both axes.
+        checks["requested_pixels"] = pixels==list(canvas_px)
+    elif print_mm:
+        # Rasterizers round fractional PDF bounds to the next pixel or the nearest.
+        wanted = [value*dpi/25.4 for value in print_mm]
+        checks["requested_print_size"] = all(round(x) <= n <= math.ceil(x+.001)
+                                              and abs(x-n)<=1.001 for n,x in zip(pixels,wanted))
+    elif fmt=="PNG":
+        checks["wide_enough"] = pixels[0]>=600
+    if canvas_px or print_mm:
+        checks["specified_density"] = len(axes)==2 and all(abs(x-dpi)<.05 for x in axes)
+    report = dict(file=os.path.basename(info["path"]), bytes=os.path.getsize(info["path"]),
+                  width=pixels[0],height=pixels[1],dpi=round(axes[0]),dpi_xy=list(axes),
+                  dpi_target=int(dpi),mode=mode,checks=checks)
+    if canvas_px:
+        report["requested_px"]=list(canvas_px)
+    elif print_mm:
+        report["requested_mm"]=list(print_mm)
+    if fmt=="PNG":
+        report["renderer"]=info.get("renderer")
+    else:
+        report["compression"]=compression
+        checks["lossless_compression"]=compression in ("LZW","tiff_lzw","none","raw")
+    return report
 
 
-def tiff_check(info: dict, expected_dpi: int) -> dict:
-    return {
-        "file": os.path.basename(info["path"]), "bytes": info["bytes"],
-        "width": info["width"], "height": info["height"], "dpi": info["dpi"],
-        "compression": info.get("compression"), "mode": info["mode"],
-        "checks": {
-            "dpi_at_least_target": int(info["dpi"]) >= int(expected_dpi),
-            "lossless_compression": info.get("compression") in ("LZW", "tiff_lzw", "none"),
-        },
-    }
+def png_check(info: dict, expected_dpi: int, canvas_px=None, print_mm=None) -> dict:
+    return _raster_report(info,expected_dpi,"PNG",canvas_px,print_mm)
+
+
+def tiff_check(info: dict, expected_dpi: int, canvas_px=None, print_mm=None) -> dict:
+    return _raster_report(info,expected_dpi,"TIFF",canvas_px,print_mm)
 
 
 def line_width_check(scene: dict, min_pt: float = 0.25) -> dict:

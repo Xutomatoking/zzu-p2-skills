@@ -384,6 +384,49 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         nodes[i]["box"] = [nodes[i]["x"], nodes[i]["y"],
                            nodes[i]["x"] + nodes[i]["w"], nodes[i]["y"] + nodes[i]["h"]]
 
+    if plain_band and lay.get("compact") and len(bands)==1:
+        # Find a path by adjacency, independently of the input sentence order.
+        n = len(nodes)
+        nxt = {r["src"]:r["dst"] for r in relations}
+        start = set(nodes)-set(nxt.values())
+        u = next(iter(start)) if len(start)==1 else None
+        path = []
+        while u in nodes and u not in path:
+            path.append(u)
+            u = nxt.get(u)
+        width = max(nd["w"] for nd in nodes.values())
+        height = max(nd["h"] for nd in nodes.values())
+        candidates = []
+        if len(relations)==n-1 and len(path)==n and u is None:
+            for cols in range(n,0,-1):
+                grid = {}
+                for i,node in enumerate(path):
+                    row,col = divmod(i,cols)
+                    grid[node] = (cols-1-col if row%2 else col,row)
+                candidates.append((cols,1+(n-1)//cols,grid))
+        elif len(relations)==n-1 and 4<=n<=9 and max(map(len,neighbors.values()))==n-1 and len({tuple(sorted((r["src"],r["dst"]))) for r in relations})==n-1:
+            center = max(neighbors,key=lambda k:len(neighbors[k]))
+            others = [k for k in nodes if k!=center]
+            slots = [(0,0),(2,0),(1,1),(0,1),(2,1)]
+            if len(others)<=5:
+                candidates.append((3,2,{center:(1,0),**dict(zip(others,slots))}))
+            slots = [(0,1),(2,1),(1,0),(1,2),(0,0),(2,2),(2,0),(0,2)]
+            candidates.append((3,3,{center:(1,1),**dict(zip(others,slots))}))
+        for cols,rows,grid in candidates:
+            if (set(grid)!=set(nodes) or cols*width+max(0,cols-1)*15+4>avail_w or
+                    rows*height+max(0,rows-1)*12+6>avail_h):
+                continue
+            for key,(col,row) in grid.items():
+                nd=nodes[key]
+                x=x0+(avail_w-width-4)*(col/(cols-1) if cols>1 else .5)+2+(width-nd["w"])/2
+                y=y0+(avail_h-height-6)*(row/(rows-1) if rows>1 else .5)+3+(height-nd["h"])/2
+                nd.update(x=round(x,2),y=round(y,2))
+                nd["box"]=[nd["x"],nd["y"],nd["x"]+nd["w"],nd["y"]+nd["h"]]
+                nd.pop("clamped",None)
+            total_w = width*cols+15*(cols-1)+4
+            total_h = height*rows+12*(rows-1)+6
+            break
+        bands[0].update(x=x0-2,y=y0-1,w=avail_w+4,h=avail_h+2)
     edges = route_all(relations, nodes, rank, profile, bounds=(x0, y0, x1, y1))
     if profile.get("id") == "p1":
         # Prefer tracks within the diagram instead of detours to the page edge.
@@ -618,7 +661,7 @@ def _separate_routes(edges, relations, nodes, bounds, schematic=False):
     def route(edge):
 
         source, target = ends(edge)
-        paired = schematic and any(other is not edge and ends(other) in (
+        paired = any(other is not edge and ends(other) in (
             (source, target), (target, source)) for other in edges)
         best, choice = float("inf"), edge["pts"]
         for a, p, cost in candidates(source, paired):

@@ -628,7 +628,7 @@ def _check_ordered_claim(model, claim, arms, observations, parsed):
         a,b=left[0],right[0]
         seen.add(a)
         if pair:=_condition_pair(model,a,b):
-            return [dict(failure("comparison_context_mismatch",i)[0],source_conditions=pair)]
+            return [dict(failure("comparison_context_mismatch",i)[0],**pair)]
         if context(a)!=context(b) or any(v and v!=ref for v,ref in zip(context(claim["id"]),context(a))):
             return failure("comparison_context_mismatch",i)
         if any(len(readings.get(k,()))!=1 for k in (a,b)):
@@ -665,6 +665,24 @@ def comparison_issues(model, materials=None):
     return issues
 
 
+def _neighbor_paragraph(index,locator,step):
+    """Adjacent prose paragraphs only. Never infer order from PDF geometry or locator text."""
+    source,here=index[locator]
+    if source.get("kind") not in {"text","docx"} or here.get("kind")!="para":
+        return None
+    blocks=source.get("blocks",[])
+    for pos,item in enumerate(blocks):
+        if item is here and 0<=pos+step<len(blocks):
+            other=blocks[pos+step]
+            if (other if step>0 else here).get("break_before"):
+                return None
+            if (other.get("page")==here.get("page") and other.get("kind")=="para"
+                    and isinstance(here.get("idx"),int) and other.get("idx")==here["idx"]+step):
+                return other
+            break
+    return None
+
+
 def _parallel_conditions(measured,arms,materials):
     """Keep unique evidence per arm. Only compare arms named by each claim."""
     labels="|".join(re.escape(a["label"]) for a in arms)
@@ -696,22 +714,69 @@ def _parallel_conditions(measured,arms,materials):
                 continue
             tail=re.split(r"[。；;!?，,]|\.(?!\d)|\b(?:but|while|whereas|and)\b",block[m.end():],1,flags=re.I)[0]
             marker=re.fullmatch(r"\s+(on|under|at|in|after|with)\s+(.{1,70}?)\s*",tail,re.I)
+            fields=[]
             if marker:
-                kind=marker[1].lower()
-                phrase=marker[0].strip()
-                offset=m.end()+tail.index(phrase)
+                # Retain each explicit qualifier, even after a comma or
+                # conjunction. Stop before another subject or a new clause.
+                rest=re.split(r"[。；;!?]|\.(?!\d)|\b(?:but|while|whereas)\b",block[m.end():],1,flags=re.I)[0]
+                prep=r"(?:on|under|at|in|after|with)"
+                parts=re.compile(r"(?:^|\s*,\s*(?:and\s+)?|\s+(?:and\s+)?)("+prep+r")\s+",re.I)
+                markers=list(parts.finditer(rest.lstrip()))
+                shift=len(rest)-len(rest.lstrip())
+                for idx,part in enumerate(markers):
+                    pos=shift+part.start(1)
+                    end=shift+markers[idx+1].start() if idx+1<len(markers) else len(rest)
+                    phrase=re.split(r"[,，]|\band\b",rest[pos:end],1,flags=re.I)[0].strip()
+                    if (not re.fullmatch(prep+r"\s+.{1,70}",phrase,re.I)
+                            or re.search(r"(?<![A-Za-z0-9])(?:"+labels+r")(?![A-Za-z0-9])",phrase,re.I)):
+                        break
+                    fields.append((part[1].lower(),phrase,m.end()+pos,src["locator"]))
+                    if phrase!=rest[pos:end].strip():
+                        break
             else:
-                # 甲组在白板上测得… / 在15分钟后，甲组测得…
-                phrase_rx=r"在[^，,。；;！？]{1,32}?(?:条件下|环境下|上|下|中|内|后|时)"
-                after=re.match(r"\s*("+phrase_rx+r")(?=\s*(?:[,，]|测|记录|读数|照度|为|$))",prefix[subject.end():])
-                before=re.fullmatch(r"\s*("+phrase_rx+r")\s*[,，]?\s*",prefix[:subject.start()])
-                if bool(after)==bool(before):
-                    continue
-                phrase=(after or before)[1]
-                offset=m.start()-len(prefix)+(subject.end()+after.start(1) if after else before.start(1))
-                kind="在"+phrase[-1]
-            hits.append((kind,dict(entity=arm["id"],locator=src["locator"],quote=phrase,
-                                  char_start=offset,char_end=offset+len(phrase))))
+                # Match each qualifier separately. Keep every offset in source coordinates.
+                phrase_rx=r"在[^，,。；;！？]{1,32}?(?:条件下|环境下|上|下|中|内|后|时)(?=\s*(?:[,，]|测|记录|读数|照度|为|$))"
+                def collect(text,base,locator=src["locator"]):
+                    for field in re.finditer(phrase_rx,text):
+                        fields.append(("在"+field[0][-1],field[0],base+field.start(),locator))
+                    for field in re.finditer(r"(?:等待|持续|间隔)(?:时长|时间)?(?:为|是)?\s*(\d+(?:\.\d+)?\s*(?:毫秒|秒|分钟|小时|天))",text):
+                        fields.append(("在后",field[1],base+field.start(1),locator))
+                offset=m.start()-len(prefix)
+                if not re.search(r"[,，]\s*(?:"+labels+r")",prefix[subject.end():]):
+                    collect(prefix[subject.end():],offset+subject.end())
+                if re.fullmatch(r"\s*(?:"+phrase_rx+r"\s*[,，]?\s*)+",prefix[:subject.start()]):
+                    collect(prefix[:subject.start()],offset)
+                # A protocol can also precede the measurement. Require the
+                # arm's explicit label in both sentences, in the same source.
+                if len(re.findall(labels,prefix))==1:
+                    prior=block[:offset]
+                    locator=src["locator"]
+                    if not prior.strip():
+                        prev=_neighbor_paragraph(blocks,locator,-1)
+                        if prev:
+                            prior,locator=prev["text"],prev["locator"]
+                    protocol=re.search(r"(?:^|[。！？；;])\s*"+label+
+                          r"\s*(?P<details>(?:在|等待|持续|间隔)[^。！？；;]{1,180})。\s*$",prior)
+                    if protocol and not re.search(labels,protocol["details"]):
+                        collect(protocol["details"],protocol.start("details"),locator)
+                # Read the immediate continuation even when the editor cites
+                # just the measurement. Keep offsets relative to its own paragraph.
+                rest=block[m.end():]
+                continuation=re.match(r"\s*。\s*",rest)
+                if continuation and len(re.findall(labels,prefix))==1:
+                    text=rest[continuation.end():]
+                    base=m.end()+continuation.end()
+                    locator=src["locator"]
+                    if not text:
+                        nxt=_neighbor_paragraph(blocks,locator,1)
+                        if nxt:
+                            text,base,locator=nxt["text"],0,nxt["locator"]
+                    follow=re.match(r"\s*(?:该组|"+label+r")\s*(?P<details>(?:在|等待|持续|间隔)[^。！？；;]{1,180})(?=[。！？；;]|$)",text)
+                    if follow and not re.search(labels,follow["details"]):
+                        collect(follow["details"],base+follow.start("details"),locator)
+            if fields:
+                hits.append([(kind,dict(entity=arm["id"],locator=loc,quote=phrase,
+                                       char_start=off,char_end=off+len(phrase))) for kind,phrase,off,loc in fields])
         if len(hits)==1:
             matched[arm["id"]]=hits[0]
     return matched
@@ -719,15 +784,27 @@ def _parallel_conditions(measured,arms,materials):
 
 def _condition_pair(model,a,b):
     matched=model.get("source_conditions",{})
-    if a not in matched or b not in matched or matched[a][0]!=matched[b][0]:
-        return []
-    pair=[matched[k][1] for k in (a,b)]
     def normalize(value):
         value=" ".join(value.casefold().split())
         value=re.sub(r"^(\w+) (?:the|a|an) ",r"\1 ",value)
+        value=re.sub(r"^在(\d+(?:\.\d+)?\s*(?:毫秒|秒|分钟|小时|天))后$",r"\1",value)
         return re.sub(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?",lambda m:format(Decimal(m[0]).normalize(),"f"),value)
-    x,y=[normalize(n["quote"]) for n in pair]
-    return pair if x!=y else []
+    def scope(key):
+        return {(kind,normalize(item["quote"])):item for kind,item in matched.get(key,[])}
+    left,right=scope(a),scope(b)
+    # Pair comparable dimensions before diagnosing a missing condition.
+    xs=sorted(left.keys()-right.keys())
+    ys=sorted(right.keys()-left.keys())
+    if not xs and not ys:
+        return {}
+    for x in xs:
+        for y in ys:
+            if x[0]==y[0]:
+                return dict(source_conditions=[left[x],right[y]])
+    if xs and ys:
+        return dict(source_conditions=[left[xs[0]],right[ys[0]]],condition_status="different_dimensions")
+    return dict(source_conditions=[left[xs[0]] if xs else right[ys[0]]],
+                missing_condition_for=b if xs else a,condition_status="incomplete")
 
 
 def _check_result(model, materials=None):
@@ -788,7 +865,7 @@ def _check_result(model, materials=None):
                 reason = "comparison_wrong_arm"
             elif any((pair:=_condition_pair(model,named[0],arm["id"])) for arm in arms):
                 return [dict(item=claim["id"],reason="comparison_context_mismatch",claim=label,
-                             source=claim["source"],readings=list(readings.values()),source_conditions=pair)]
+                             source=claim["source"],readings=list(readings.values()),**pair)]
             elif any(scope_of(i)!=scope_of(named[0]) for i in ids) or any(
                     v and v!=ref for v,ref in zip(scope_of(claim["id"]),scope_of(named[0]))):
                 reason = "comparison_context_mismatch"
@@ -912,7 +989,7 @@ def _check_result(model, materials=None):
         elif pair:=_condition_pair(model,a,b):
             return [dict(item=result["id"],reason="comparison_context_mismatch",claim=result["label"],
                          source=result["source"],readings=list(readings.values()),
-                         source_conditions=pair)]
+                         **pair)]
         elif context(a) != context(b) or any(v and v != ref for v,ref in zip(scope,context(a))):
             reason = "comparison_context_mismatch"
         elif a in readings and b in readings:
@@ -1175,6 +1252,27 @@ def _condition_subjects(note,model,materials):
                 return False
             mentions=[(key,m) for key,label in arms.items() for m in re.finditer(pattern(label),clause,re.I)]
             names={key for key,m in mentions}
+            if re.match(r"\s*该组",clause):
+                # An anaphoric clause must never be treated as a global condition.
+                preceding=block[:offset].rstrip()
+                if not preceding:
+                    neighbor=_neighbor_paragraph(evidence.block_index(materials),anchor["locator"],-1)
+                    if not neighbor:
+                        return False
+                    preceding=neighbor["text"].rstrip()
+                    # The previous paragraph must contain an actual reading
+                    # for the inferred arm, not just a group name or heading.
+                    if not any(n.get("source",{}).get("locator")==neighbor["locator"]
+                               and n.get("entity")==note.get("entity")
+                               and _prose_quantity(n,arms,materials) for n in model.get("numerics",[])):
+                        return False
+                if not preceding.endswith("。"):
+                    return False
+                prior=re.split(boundaries,preceding[:-1],flags=re.I)[-1]
+                previous={k for k,v in arms.items() if re.search(pattern(v),prior,re.I)}
+                if len(previous)!=1 or names:
+                    return False
+                names=previous
             if len(names)>1 and (re.search(r"\brespectively\b|分别",clause,re.I) or (
                     any(m.start()>=match.end() for _,m in mentions) and
                     any(m.end()<=match.start() for _,m in mentions))):

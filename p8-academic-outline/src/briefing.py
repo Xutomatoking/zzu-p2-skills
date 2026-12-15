@@ -64,7 +64,7 @@ def review_bridges(slides,prior,side,question,citation):
         first["opening_context"]=dict(slide=context["no"],evidence=dict(ev))
         first["notes"]+=f"\n开场先交代第 {context['no']} 页的研究问题 · {ev['quote']} {citation(ev)}"
         if len(ev["quote"])<=60 and re.search(r"[一-鿿]",ev["quote"]):
-            first["discussion"]=f"第 {context['no']} 页 · {ev['quote']}"
+            first["discussion"]=f"第 {context['no']} 页　{ev['quote']}"
     conclusion=unique("conclusion",src)
     scope=unique("limit",src)
     if conclusion and scope:

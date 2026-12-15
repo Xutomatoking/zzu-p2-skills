@@ -213,6 +213,39 @@ def _optical_scene(cim, profile, engine, title, w, h):
 # ---------------------------------------------------------------- figure
 def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict,
                  materials: dict, title: str) -> dict:
+    primary = _figure_pass(cim,profile,engine,constraints,materials,title)
+    if profile.get("id")!="p3" or profile["layout"].get("grammar")!="lanes":
+        return primary
+    def defects(scene):
+        return sum(int(not p["fits"]) + sum(len(p["qa"][key]) for key in
+                   ("overlaps","offcanvas","text_overflow","outside_band")) for p in scene["panels"])
+    if (not defects(primary) or not 3<=len(cim["entities"])<=12
+            or any(e.get("zone")!="unspecified" for e in cim["entities"])
+            or cim.get("numerics") or constraints.get("panels")):
+        return primary
+    # Retry only a failed layout. Keep the requested physical size and font floor.
+    floor = float(profile["type"]["min_pt"])
+    compact = dict(profile, layout=dict(profile["layout"],compact=True,
+                   node_pad_x=4,node_pad_y=2,gap_y=11,gap_x=16),
+                   type=dict(profile["type"],note=max(floor,7),entity=max(floor,8.5),
+                             title=max(floor,10)))
+    alt = _figure_pass(cim,compact,engine,constraints,materials,title)
+    if not defects(alt) and all(p["qa"]["edge_crossings"]==0 for p in alt["panels"]):
+        alt["meta"]["compact_layout"]=True
+        return alt
+    # Recover space from default margins only after both full-size layouts fail.
+    # Do not change the canvas, font floor, port spacing or validation thresholds.
+    if (not any("margin" in str(k).casefold() or "边距" in str(k) for k in constraints)
+            and profile["canvas"].get("margin_mm",5)>2):
+        inset=dict(compact,canvas=dict(profile["canvas"],margin_mm=2.0))
+        alt=_figure_pass(cim,inset,engine,constraints,materials,title)
+        if not defects(alt) and all(p["qa"]["edge_crossings"]==0 for p in alt["panels"]):
+            alt["meta"].update(compact_layout=True,margin_mm=2.0)
+            return alt
+    return primary
+
+
+def _figure_pass(cim,profile,engine,constraints,materials,title):
     if profile["layout"].get("grammar") == "axes":
         from . import chart
         return chart.build(cim, profile, engine)
@@ -232,6 +265,11 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         cim = dict(cim, entities=[dict(e,label=e["label"]+" ("+", ".join(e["aliases"])+")")
                                   if e.get("alias_sources") else e for e in cim["entities"]])
     margin = mm2pt(cv.get("margin_mm", 5))
+    vertical_margin = margin
+    if "margin_mm" in constraints:
+        # Frames and strokes protrude from the column alignment. Keep
+        # their ink inside the requested margins including pixel rounding.
+        margin += 1.0 + 72.0 / cv["dpi"]
     typ = profile["type"]
     zh = profile.get("id")=="p3" and profile.get("chinese_key")
     if zh:
@@ -252,7 +290,7 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
                                 typ["note"], anchor="middle", layer="note"))
 
     # ---- title
-    cursor_y = margin
+    cursor_y = vertical_margin
     if lay_cfg.get("title", True) and title:
         # The PDF and SVG exporters may synthesize bold with a wider font.
         title_width = (w - 2 * margin) * (.82 if profile["id"] == "p3" else 1)
@@ -330,11 +368,11 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     graph_key = []
     if profile["id"] == "p3" and legend_h and tier_legend:
         graph_key, legend_h = _graph_key(legend_kinds, colors, profile, cim["relations"],
-                                         engine, margin, w, h-margin, zh)
+                                         engine, margin, w, h-vertical_margin, zh)
         foot_h = 0.
     bottom_reserved = legend_h + foot_h + 2
 
-    panels_area = (margin - 2, cursor_y + 2, w - margin + 2, h - margin - bottom_reserved)
+    panels_area = (margin - 2, cursor_y + 2, w - margin + 2, h - vertical_margin - bottom_reserved)
     if profile.get("id") == "p1":
         panels_area = (*panels_area[:3], panels_area[3]-5)
     grammar = lay_cfg.get("grammar", "lanes")
@@ -658,7 +696,23 @@ def _graph_key(kinds, colors, profile, relations, engine, margin, w, bottom, zh)
         if key in used:
             lines.append((key, cn if zh else en, lay.ARROW[key]))
     rows = []
-    for entries in (blocks, lines):
+    if profile["layout"].get("compact"):
+        # Mix swatches and arrows by actual glyph width in short banners.
+        sample, gap, leading = 14, 7, 13
+        size = float(profile["type"]["note"])
+        cells, x = [], margin
+        for key,label,shape in blocks+lines:
+            inset = 10 if shape=="box" else sample+4
+            plan = engine.fit(label,size,max(1,width-inset-2),100,min_pt=size)
+            need = inset + plan["width"]*1.03 + 1
+            if cells and x+need>margin+width:
+                rows.append((cells,max(len(c[1]) for c in cells)))
+                cells, x = [], margin
+            cells.append((key,plan["lines"],shape,x,inset))
+            x += need+gap
+        if cells:
+            rows.append((cells,max(len(c[1]) for c in cells)))
+    for entries in (() if rows else (blocks,lines)):
         if not entries:
             continue
         inset = 10 if entries is blocks else sample + 4

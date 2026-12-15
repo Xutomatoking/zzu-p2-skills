@@ -283,8 +283,17 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
         for issue in issues:
             reason = reasons.get(issue["reason"], "Comparison needs review")
             pair = issue.get("source_conditions", [])
-            if len(pair)==2:
+            if len(pair)==1 and issue.get("missing_condition_for") in names:
+                known = names[pair[0]["entity"]] + " " + pair[0]["quote"]
+                missing = names[issue["missing_condition_for"]]
+                reason = "比较条件待补" if chinese else "Check conditions"
+                request = missing + (" 条件待核" if chinese else " unconfirmed")
+                if len(known)+len(request)<=40:
+                    review_lines[issue["item"]] = [reason,known,request]
+            elif len(pair)==2:
                 prefix = "条件不同，暂不比较" if chinese else "Conditions differ"
+                if issue.get("condition_status")=="different_dimensions":
+                    prefix = "条件未对齐" if chinese else "Check conditions"
                 detail = " / ".join(names[n["entity"]] + " " + n["quote"] for n in pair)
                 reason = prefix
                 if len(detail)<=42:

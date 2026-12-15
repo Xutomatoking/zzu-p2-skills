@@ -153,14 +153,40 @@ def _arrowhead(reading, path):
 def _check_render(old, new, changes):
     before,after = _reading(old),_reading(new)
     require(old.rect==new.rect, "修订前后画布不同。")
+    # Bind cited endpoint names to their actual before/after panels. Never
+    # infer an alias merely because two labels occur near the same path.
+    aliases={}
+    for item in changes:
+        if item["field"]!="#text":
+            continue
+        old_label,new_label=item["label_before"],item["label_after"]
+        panel=_panel(after,new_label)
+        require(panel==_panel(before,old_label),"修订标签偏离原设备框。")
+        item["label_readback"]=new_label
+        quote=item["source"]["quote"]
+        if re.fullmatch(r"(?:Rename\s+"+re.escape(old_label)+r"\s+to\s+"+re.escape(new_label)+
+                        r"|(?:将)?"+re.escape(old_label)+r"\s*(?:更名为|改名为|改为)\s*"+re.escape(new_label)+r")[.。]?",
+                        quote.strip(),re.I):
+            for key in (old_label,new_label):
+                require(key not in aliases,"同一设备名涉及多个改名操作。")
+                aliases[key]=(old_label,new_label)
+    def endpoint(label):
+        orig,current=aliases.get(label,(label,label))
+        box=_panel(after,current)
+        require(_panel(before,orig)==box,"设备框位置改变。")
+        if orig!=current:
+            require(not any(t==current for t,_ in before["labels"]) and
+                    not any(t==orig for t,_ in after["labels"]),"改名与原有标签重复。")
+        return box,current
     directions = []
     unused = [s for s in after["strokes"] if s not in before["strokes"]]
     for change in changes:
         if change["field"]!="d":
             continue
         start,end = change["devices"]
-        a,b = _panel(after,start),_panel(after,end)
-        require(a!=b and a==_panel(before,start) and b==_panel(before,end),
+        a,start = endpoint(start)
+        b,end = endpoint(end)
+        require(a!=b,
                 "箭头两端必须对应两个原位、可区分的设备框。")
         candidates = [p for p in unused if _touches(p[0],a) and _touches(p[-1],b)
                       and before["strokes"].count(p[::-1])==1]
@@ -175,12 +201,12 @@ def _check_render(old, new, changes):
     for change in changes:
         if change["field"]!="#text":
             continue
-        panel = _panel(after,change["after"])
-        require(panel==_panel(before,change["before"]), "文字未保留在原设备框内。")
+        panel = _panel(after,change["label_after"])
         for direction in directions:
             for side in ("src","dst"):
                 label = direction[side]
-                if re.search(r"(?<![A-Za-z0-9_-])"+re.escape(label)+r"(?![A-Za-z0-9_-])",change["source"]["quote"]):
+                names=aliases.get(label,(label,))
+                if any(re.search(r"(?<![A-Za-z0-9_-])"+re.escape(name)+r"(?![A-Za-z0-9_-])",change["source"]["quote"]) for name in names):
                     require(list(panel)==direction[side+"_box_pt"], "改名引文与目标设备框不符。")
     return directions
 
@@ -191,7 +217,10 @@ def _amend(original, plan, material_dir):
     editor.check_marker_targets(tree)
     before = editor.canonical(tree)
     evidence = {k:editor.verify_evidence(ref,material_dir) for k,ref in plan["evidence"].items()}
-    selected = [(edit,editor.element(tree,edit)) for edit in plan["edits"]]
+    selected=[]
+    for edit in plan["edits"]:
+        require("_reading" not in edit,"完整标签需从原图读取。")
+        selected.append(editor._resolve_run(edit,editor.element(tree,edit)))
     changes, seen = [],set()
     for edit,node in selected:
         field,old,new = edit["field"],edit["before"],edit["after"]
@@ -214,7 +243,10 @@ def _amend(original, plan, material_dir):
         else:
             require(field=="#text" and etree.QName(node).localname in ("text","tspan"),
                     "方向修订只能同时修改设备框内可读的文字。")
-            record.update(verification=editor.verify_replacement(edit,ref))
+            proof=editor._proof_text(edit)
+            record.update(verification=editor.verify_replacement(proof,ref),
+                          label_before=proof["before"],label_after=proof["after"])
+            record.pop("_reading",None)
         editor.assign(node,field,new)
         changes.append(record)
     editor.validate_svg(tree)

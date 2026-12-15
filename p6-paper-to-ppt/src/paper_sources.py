@@ -3,6 +3,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import re
+import os
 
 import pymupdf as fitz
 from PIL import Image, ImageChops, ImageStat
@@ -269,11 +270,31 @@ def refine_sections(pages, sents, materials, prior, interval_only=False):
         missing.append((limits[0],"limit"))
     if samples and not any(visible(row) for row in samples):
         missing.append((samples[0],"method"))
+    # A figure already displayed with its finding needs no separate title page.
+    # Restore an omitted numerical comparison from Results verbatim, retaining
+    # its own attribution. Never infer a reading from the graphic or its number.
+    if redundant:
+        used={key for group in pages for row in group for key in _refs(row["text"])}
+        for row in sents:
+            if (section(row)!="result" or visible(row) or caption(row) or external(row)
+                    or _INTERVAL.search(row["text"])):
+                continue
+            refs=_refs(row["text"])
+            if len(refs)>1 or any(key in used or key!=_base(key) for key in refs):
+                continue
+            body=" ".join(REF.sub("",row["text"]).split())
+            if (len(re.findall(r"(?<![\w.])\d+(?:\.\d+)?",body))<2 or
+                    re.search(r"\b(?:would|could|will|projected|predicted|expected|hypothesized|pilot)\b|预测|假设|先导",body,re.I)):
+                continue
+            if re.search(r"\b(?:rose|fell|increased|decreased|declined|dropped|versus)\b|"
+                         r"\bfrom\s+\d.{0,30}\bto\s+\d|升至|降至|增至|下降|升高|上升|降低",body,re.I):
+                missing.append((row,"result"))
+                used.update(refs)
     for row in methods:
         if not visible(row) and row not in samples:
             missing.append((row,"method"))
     for row in matches("result"):
-        if (not visible(row) and not _INTERVAL.search(row["text"]) and not _OTHER_RESULT.search(row["text"])
+        if (not visible(row) and (row,"result") not in missing and not _INTERVAL.search(row["text"]) and not _OTHER_RESULT.search(row["text"])
                 and re.search(r"\bversus\b|差异",row["text"],re.I)):
             missing.append((row,"result"))
     for slot,(row,role) in zip(redundant,missing):
@@ -450,6 +471,49 @@ def compatible(slide):
     return True
 
 
+def _stacked_figure(page, blocks, target):
+    """Pair simple, one-column raster figures with consistently placed captions."""
+    caps = [b for b in blocks if b["page"] == target["page"] and figures.CAPTION.match(b["text"])]
+    if len(caps) < 2 or any(not re.match(r"^Fig", b["text"], re.I) for b in caps):
+        return None
+    images = [fitz.Rect(info["bbox"]) for info in page.get_image_info()]
+    if len(images) != len(caps) or page.get_drawings():
+        return None
+    images.sort(key=lambda r: r.y0)
+    caps.sort(key=lambda b: b["bbox"][1])
+    # Require alternating image and caption bands. A closer caption from
+    # the neighbouring pair cannot then steal a second image.
+    direction = None
+    previous_end = page.rect.y0
+    selected = None
+    words = page.get_text("words")
+    for image, block in zip(images, caps):
+        cap = fitz.Rect(block["bbox"])
+        if image.width < 24 or image.height < 16 or not page.rect.contains(image):
+            return None
+        if min(image.x1, cap.x1) - max(image.x0, cap.x0) < .4 * min(image.width, cap.width):
+            return None
+        if image.y1 <= cap.y0:
+            above, gap = True, cap.y0 - image.y1
+        elif cap.y1 <= image.y0:
+            above, gap = False, image.y0 - cap.y1
+        else:
+            return None
+        if gap > 80 or (direction is not None and direction != above):
+            return None
+        band = image | cap
+        if band.y0 < previous_end:
+            return None
+        # Avoid cropping away typeset axes, legends, or panel labels.
+        if any(band.intersects(fitz.Rect(w[:4])) and not cap.intersects(fitz.Rect(w[:4])) for w in words):
+            return None
+        direction, previous_end = above, band.y1
+        if block["locator"] == target["locator"]:
+            selected = image
+    return selected
+
+
+
 class SourceFigures(figures.PaperFigures):
     def for_slide(self, slide):
         ev = slide.get("evidence") or {}
@@ -499,6 +563,31 @@ class SourceFigures(figures.PaperFigures):
         # Match e.g. 图 2： and 表 3. without rewriting the citable block.
         aliases = [dict(b, text=_caption_lookup(b["text"])) for b in src["blocks"]]
         figure = super().extract(dict(src, blocks=aliases), key)
+        # Nearest-caption assignment can merge neighbours in a stack.
+        # Recover only when the entire page proves a one-to-one pairing.
+        if key[0] == "fig":
+            matches = [b for b in aliases if (m := figures.CAPTION.match(b["text"]))
+                       and figures._key(m) == key]
+            if len(matches) == 1:
+                block = matches[0]
+                peers = [b for b in aliases if b["page"] == block["page"] and figures.CAPTION.match(b["text"])]
+                if len(peers) > 1:
+                    with fitz.open(self.input/src["path"]) as doc:
+                        page = doc[block["page"] - 1]
+                        clip = _stacked_figure(page, peers, block)
+                        if clip is not None:
+                            pix = page.get_pixmap(clip=clip, dpi=figures.DPI, alpha=False)
+                            folder = self.folder/src["source_id"] if self.multiple else self.folder
+                            folder.mkdir(parents=True, exist_ok=True)
+                            path = folder/("".join(key) + ".png")
+                            pix.save(path)
+                            return dict(src=str(path.resolve()), path=os.path.relpath(path, self.out).replace(os.sep, "/"),
+                                        source=src["path"], page=block["page"], caption=self.blocks[block["locator"]][1]["text"],
+                                        locator=block["locator"], clip=list(clip), dpi=figures.DPI,
+                                        source_images=figures.source_images(page, clip), width=pix.width, height=pix.height,
+                                        assignment="ordered_caption_pairs")
+                    if figure and fitz.Rect(figure["clip"]).intersects(fitz.Rect(block["bbox"])):
+                        return None
         if figure:
             figure["caption"] = self.blocks[figure["locator"]][1]["text"]
             if key[0]=="table" and not figure["source_images"]:

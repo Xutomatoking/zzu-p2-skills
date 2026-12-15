@@ -1397,7 +1397,7 @@ def _named_presentations(root, case, constraints, mode):
     # Resolve named inputs even if they are absent. A different file is never a substitute.
     directive = (r"(?P<role>原稿|初稿|原件|原始文件|编辑|保留|套用模板|模板|母版|套用|使用|"
                  r"\b(?:original(?: deck)?|source(?: deck)?|edit|master|template|apply|use|migrate|adapt))"
-                 r"[\s:：]*(?:[“‘《\x60\"'](?P<quoted>[^”’》\x60\"'\n]+?\.p[op]tx)[”’》\x60\"']|"
+                 r"[\s:：]*(?:[“‘《「『【\x60\"'](?P<quoted>[^”’》」』】\x60\"'\n]+?\.p[op]tx)[”’》」』】\x60\"']|"
                  r"(?P<simple>[\w./-]+?\.p[op]tx)(?![A-Za-z0-9_/-]))")
     for hit in re.finditer(directive,brief,re.I):
         if re.search(r"(?:禁止|不要|勿|不用|避免|忽略|无需|do not|don't|avoid)\s*$",brief[:hit.start()],re.I):
@@ -1424,8 +1424,8 @@ def _named_presentations(root, case, constraints, mode):
             # Match ./ only on the exact relative path, never a basename shortcut.
             prefix=r"(?:\./)?" if alias==name else ""
             for m in re.finditer(r"(?<![A-Za-z0-9_./-])"+prefix+re.escape(alias)+r"(?![A-Za-z0-9_/-])",brief,re.I):
-                left=brief[max(0,m.start()-50):m.start()].rstrip(" \t:：\x60\"'“‘《")
-                right=brief[m.end():m.end()+34].lstrip(" \t\x60\"'”’》")
+                left=brief[max(0,m.start()-50):m.start()].rstrip(" \t:：\x60\"'“‘《「『【")
+                right=brief[m.end():m.end()+34].lstrip(" \t\x60\"'”’》」』】")
                 if re.search(r"(?:不要使用|不用|不要用|禁止使用|勿用|忽略|无需|do not use|ignore|avoid|instead of)$",left,re.I):
                     excluded.add(name)
                     continue
@@ -2122,6 +2122,15 @@ def _run(profile, input_dir, out_dir, work_dir, stage, cim_path, quiet):
                                          "bytes": os.path.getsize(path)})
             artifacts["previews"].append(relative)
 
+    # Record each finished file before assembling the output contract.
+    import hashlib
+    artifacts["delivery_sha256"] = {}
+    for record in artifacts["exports"]:
+        with open(os.path.join(out_dir, record["path"]), "rb") as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1048576), b""):
+                digest.update(chunk)
+            artifacts["delivery_sha256"][record["path"]] = digest.hexdigest()
     total_min = sum(float(s.get("minutes") or 0) for s in slides)
     for key, report in reports.items():
         artifacts[key] = key + ".json"

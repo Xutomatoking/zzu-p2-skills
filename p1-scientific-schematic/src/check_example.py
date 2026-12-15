@@ -132,9 +132,34 @@ def inspect_delivery(root):
     check(r.get("status")=="success","status")
     exports=a.get("exports") or []
     check(bool(exports),"no exports")
-    for e in exports:
-        f=root/e["path"]
-        check(f.is_file() and f.stat().st_size>0 and e.get("bytes",f.stat().st_size)==f.stat().st_size and e.get("all_checks_ok") is not False,e["path"])
+    import hashlib
+    declared=[e if isinstance(e,str) else e["path"] for e in exports]
+    inventory=a.get("delivery_sha256")
+    if inventory is not None:
+        check(set(declared)==set(inventory) and len(declared)==len(inventory),"export inventory")
+    if a.get("pdf"):
+        check(a["pdf"] in declared,"PDF manifest")
+    for rel,entry in zip(declared,exports):
+        f=root/rel
+        if not f.is_file():
+            issues.append(rel)
+            continue
+        meta=entry if isinstance(entry,dict) else {}
+        size=f.stat().st_size
+        check(size and meta.get("bytes",size)==size and meta.get("all_checks_ok") is not False,rel)
+        if inventory is not None:
+            digest=hashlib.sha256()
+            with f.open("rb") as stream:
+                for chunk in iter(lambda:stream.read(1048576),b""):
+                    digest.update(chunk)
+            check(digest.hexdigest()==inventory.get(rel),"content "+rel)
+        if rel.lower().endswith(".pdf"):
+            import pymupdf
+            try:
+                with pymupdf.open(f) as doc:
+                    check(len(doc)==meta.get("pages",1)==q.get("deck",{}).get("slides",1),"PDF pages")
+            except (RuntimeError,ValueError,pymupdf.FileDataError):
+                issues.append("PDF unreadable")
     counts["exports"]=len(exports)
     if not a.get("editable") or not (root/a["editable"]).is_file():
         return dict(issues=issues+["editable"],counts=counts)

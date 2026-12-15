@@ -541,6 +541,19 @@ def make_svg(rows, args, comparisons=()):
     width, height = max(620, spacing * len(rows) + 120, label_width(args.title)*1.6+110), 390
     left = max(72, 16+max(label_width(show(t*step)) for t in range(low,high+1)))
     width += left-72
+    convention = "Mean with " + args.ci_label if args.error_kind == "CI" else "Mean ± " + args.error_kind
+    if getattr(args, "weight", None):
+        convention = "Weighted mean" if args.error_kind == "NONE" else "Weighted mean ± " + args.error_kind
+        if args.weight_kind == "relative" and args.error_kind != "NONE":
+            convention = "Weighted mean (uncertainty unspecified)"
+    if args.error_kind=="NONE" and not args.weight:
+        convention="Reported mean" if args.mode=="summary" else "Mean"
+    if args.error_kind=="CI" and any(r.get("asymmetric") for r in rows):
+        convention+="   |   Asymmetric bounds as reported"
+    title_unit=(args.y_label+" ("+args.unit+")") if args.y_label else args.unit
+    from chart_series import _extent
+    subtitle=f"{title_unit}   |   {convention}"
+    width=max(width,math.ceil(left+_extent(subtitle,14)+24))
     legend_height = 26 if series else 0
     reserve = 40 * len(comparisons) + legend_height
     height += reserve
@@ -581,17 +594,7 @@ def make_svg(rows, args, comparisons=()):
             item("circle",id=name+"_core",cx=x,cy=y,r=radius*0.52,fill="white")
     item("rect", x=0,y=0,width=width,height=height,fill="white")
     text(left,32,args.title,20,"start")
-    convention = "Mean with " + args.ci_label if args.error_kind == "CI" else "Mean ± " + args.error_kind
-    if getattr(args, "weight", None):
-        convention = "Weighted mean" if args.error_kind == "NONE" else "Weighted mean ± " + args.error_kind
-        if args.weight_kind == "relative" and args.error_kind != "NONE":
-            convention = "Weighted mean (uncertainty unspecified)"
-    if args.error_kind=="NONE" and not args.weight:
-        convention="Reported mean" if args.mode=="summary" else "Mean"
-    if args.error_kind=="CI" and any(r.get("asymmetric") for r in rows):
-        convention+="   |   Asymmetric bounds as reported"
-    title_unit=(args.y_label+" ("+args.unit+")") if args.y_label else args.unit
-    text(left,59,f"{title_unit}   |   {convention}",14,"start")
+    text(left,59,subtitle,14,"start")
     if args.x_label:
         text((left+right)/2,height-6,args.x_label,13,id="x-title")
     sections.append((len(svg),"series_key"))
@@ -1386,6 +1389,7 @@ def run_case(profile, input_dir, out_dir, work_dir, plan_file=None, **kwargs):
     artifacts = {"editable":paths[0],"exports":[{"path":p,"format":Path(p).suffix[1:]} for p in paths],
                  "previews":["figure.png"],"statistics":"statistics.json","notes":"notes.md",
                  "recipe":"chart_recipe.json"}
+    artifacts["delivery_sha256"]={name:hashlib.sha256((output/name).read_bytes()).hexdigest() for name in paths}
     write_json(str(output/"chart_recipe.json"), {"interval_chart": config, "constraints": constraints})
     source_info = [{"file":f.relative_to(root).as_posix(),"sha256":hashlib.sha256(f.read_bytes()).hexdigest()}
                    for f in sources]

@@ -32,6 +32,21 @@ def _clauses(line):
         return [line]
     parts = re.split(r"\s*[,，、]\s*", line)
     if len(parts)>1:
+        # Accept only complete quantities. The omitted subject of a second
+        # parameter refers to its single explicit device in this same record.
+        resolved = []
+        subject = None
+        for part in parts:
+            direct = _SCALAR.fullmatch(part)
+            if direct and re.fullmatch(_MEMBER, direct[1]):
+                subject = direct[1]
+                resolved.append(part)
+            elif subject and _SCALAR.fullmatch(subject+"的"+part) and "的" not in part:
+                resolved.append(subject+"的"+part)
+            else:
+                break
+        else:
+            return resolved
         order = re.match(_ORDER, line)
         if all(re.match(_ORDER, p) or _BEFORE.fullmatch(p) or _SIMPLE.fullmatch(p) for p in parts):
             return parts
@@ -42,6 +57,9 @@ def _clauses(line):
 
 def _module_records(materials):
     """Preserve exact contiguous evidence even when the order header wraps."""
+    blocks = {(s["source_id"],b["locator"]):b["text"]
+              for s in materials.get("sources",[]) for b in s.get("blocks",[])}
+    continuation = None
     for text, anchor in cim._sentence_records(materials):
         # Join a wrapped header/list within this sentence and block only.
         # Split using offsets into the original, including intervening newlines.
@@ -59,7 +77,24 @@ def _module_records(materials):
             quote=raw.strip()
             ref=dict(anchor,char_start=pos,char_end=pos+len(quote),quote=quote)
             normalized=re.sub(r"\s*\n\s*", " ", line).rstrip("。；.").strip()
-            for clause in _clauses(normalized):
+            # Chinese semicolons split sentences upstream. Carry an order
+            # header across one adjacent separator only, within its own block.
+            loc=(ref["source_id"],ref["locator"])
+            body=blocks[loc]
+            if continuation:
+                key,begin,stop,header=continuation
+                if (loc==key and re.fullmatch(r"\s*[;；]\s*",body[stop:pos])
+                        and re.fullmatch(rf"{_MEMBER}(?:\s*(?:→|->)\s*{_MEMBER})+",normalized)):
+                    normalized=header+normalized
+                    ref=dict(ref,char_start=begin,quote=body[begin:ref["char_end"]])
+            continuation=None
+            clauses=_clauses(normalized)
+            header=re.match(_ORDER,normalized)
+            if (header and not _UNSUPPORTED.search(normalized) and
+                    all(re.fullmatch(_ORDER+rf"\s*{_MEMBER}(?:\s*(?:→|->)\s*{_MEMBER})+",v)
+                        for v in clauses)):
+                continuation=(loc,ref["char_start"],ref["char_end"]-int(quote.endswith("；")),header[0])
+            for clause in clauses:
                 yield clause,ref
 
 
@@ -231,6 +266,10 @@ def _families(model):
             if not members or members[-1]-members[0]+1!=len(members):
                 return
         return root,False,[[(root,order)]],sequence,parent,labels,ancestors
+    # Several independent chains can share a single outer frame. A row
+    # break preserves their independence, including any unconnected device.
+    if flat:
+        return root,True,[[(root,path)] for path in paths],sequence,parent,labels,{}
     rows, used = [], set()
     for path in paths:
         sections = []

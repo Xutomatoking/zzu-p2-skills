@@ -100,7 +100,7 @@ def _edit_number(value):
     raise InputIssue("constraint_conflict","页码写法不明确，请使用完整阿拉伯数字。",page=value)
 
 
-def protected_notes(brief, case, pages):
+def protected_notes(brief, case, pages, edits=None):
     """Resolve an explicit keep-verbatim instruction to original slide IDs."""
     ids=[page["slide_id"] for page in pages]
     if (case.get("constraints") or {}).get("preserve_notes") is True:
@@ -109,16 +109,61 @@ def protected_notes(brief, case, pages):
     text=re.sub(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"','',text)
     zh=r"(?:原稿中?|原有|原)?(?:讲者|演讲者|演讲|发言人)?(?:备注|讲稿)"
     never=r"(?:不要|不得|禁止|不能|不许|勿|严禁|不允许|不)(?:再|做任何)?(?:改动|改写|修改|改|动|碰|编辑|更新|调整|替换|追加|更改)"
-    page=f"(?:原)?第\\s*{_EDIT_NUMBER}\\s*页"
+    # Match closed ranges before extracting their endpoints. Reuse exactly
+    # the same pattern in positive guards, exceptions and coordinate mapping.
+    dash=r"(?:[-–—~～－]|至|到|through|to)"
+    cn_range=rf"(原|新)?第\s*({_EDIT_NUMBER})\s*(?:页?\s*{dash}\s*(原|新)?第?\s*({_EDIT_NUMBER})\s*)?页"
+    en_range=rf"\b(original|new)?\s*slides?\s+(\d+)(?:\s*{dash}\s*(?:(original|new)\s+)?(?:slides?\s+)?(\d+))?\b"
+    def plain(expr):
+        return re.sub(r"\((?!\?)", "(?:", expr)
+    page=plain(cn_range)
     section=page+r"(?:\s*(?:和|、|及|与)\s*"+page+r")*"
+    en_page=plain(en_range)
+    en_section=en_page+r"(?:\s+(?:and|&)\s+"+en_page+r")*"
     prefix=r"(?:(?:任何|全部|所有|各页|任何一页的)|"+section+r"(?:的)?)?"
-    en=r"(?:(?:original|speaker|presenter|all|the|any|existing|slide\s+\d+)\s+)*notes\b"
+    en=r"(?:(?:original|speaker|presenter|all|the|any|existing|"+en_section+r")\s+)*notes\b"
+    en+=r"(?:\s+(?:on|of|for)\s+(?:the\s+)?"+en_section+r")?"
     locked=set()
+    # Resolve page coordinates only inside a protection directive. An explicit
+    # new position refers to the last complete order, including an authored plan.
+    plan = (case.get("edits") or []) if edits is None else edits
+    final_order = next((e["order"] for e in reversed(plan) if e.get("op")=="reorder"), None)
+    def scope(raw):
+        result=set()
+        for pattern in (cn_range,en_range):
+            for match in re.finditer(pattern,raw,re.I):
+                start,first,end,last=match.groups()
+                start=(start or "").lower()
+                if end and end.lower()!=start:
+                    raise InputIssue("constraint_conflict","同一备注区间不能混用原页码和新页码。")
+                lo,hi=_edit_number(first),_edit_number(last or first)
+                if not 1<=lo<=hi<=len(ids):
+                    raise InputIssue("constraint_conflict","备注保护页码应在原稿范围内，并按升序指定区间。")
+                order=ids
+                if start in ("新","new"):
+                    if final_order is None or sorted(final_order)!=sorted(ids):
+                        raise InputIssue("constraint_conflict","备注保护使用新页码，请提供完整重排顺序。")
+                    order=final_order
+                result.update(order[lo-1:hi])
+        return result
+    protected=r"(?:内容|文字|原文)?(?:必须|须|需|应|请|一律|全部|均|要|务必|一字){0,3}(?:"+never+r"|保持不变|保持原样|原样保留|逐字保留|不得改动|不变|照旧)"
+    others=r"(?:其他|其余|其它|剩余|各|所有|全部)(?:各?页)?(?:的)?"
+    target=r"(?P<pages>"+section+r")"
+    guard=r"(?:"+zh+protected+r"|"+never+zh+r")"
+    explicit=r"除"+target+r"(?:以)?外\s*[，,]?\s*(?:的|"+others+r")?"+guard
+    permit=target+r"(?:的)?(?:(?:允许|可|可以)(?:追加|修改|更新|编辑|替换|补充|更改)"+zh+r"|"+zh+r"(?:允许|可|可以)(?:追加|修改|更新|编辑|替换|补充|更改))\s*[,，;；]\s*"+others+guard
+    english=r"(?:preserve|keep|leave)\s+"+en+r"\s+(?:verbatim|intact|unchanged|untouched)\s+except\s+(?:(?:those|notes)\s+)?(?:(?:on|for)\s+)?(?P<pages>"+en_section+r")"
+    def exempt(m):
+        locked.update(set(ids)-scope(m["pages"]))
+        return m["sep"]+"。"
+    for rule in (explicit,permit,english):
+        text=re.sub(r"(?P<sep>^|[。；;，,!\n！？?]|\.(?=\s))\s*(?:请)?"+rule+
+                    r"(?=\s*(?:[，,。；;!\n！？?.]|$))",exempt,text,flags=re.I)
     for line in re.split(r"[，,。；;!\n！？?]|\.(?=\s|$)",text):
         line=line.strip()
         directive=(re.search(never+prefix+zh,line)
             or re.search(zh+r"(?:内容|文字|原文)?(?:必须|须|需|应|请|一律|全部|均|要|务必|一字){0,3}(?:"+never+
-                         r"|保持不变|原样保留|逐字保留|不得改动|不变|照旧)",line)
+                         r"|保持不变|保持原样|原样保留|逐字保留|不得改动|不变|照旧)",line)
             or re.search(r"(?:原样|逐字|完整)保留"+prefix+zh,line)
             or re.search(r"\b(?:do not|don't|never)\s+(?:change|modify|edit|alter|touch|update|rewrite)\s+"+en,line,re.I)
             or re.search(r"\b(?:preserve|keep|leave)\s+"+en+r"\s+(?:verbatim|intact|unchanged|untouched)\b",line,re.I)
@@ -127,16 +172,12 @@ def protected_notes(brief, case, pages):
             continue
         before=line[:directive.start()]
         after=line[directive.end():]
-        lead=re.search(r"(?:"+section+r"(?:的)?|\bslide\s+\d+)\s*$",before,re.I)
-        tail=re.match(r"\s+(?:on|of|for)\s+slide\s+\d+",after,re.I)
+        lead=re.search(r"(?:"+section+r"(?:的)?|"+en_section+r")\s*$",before,re.I)
+        tail=re.match(r"\s+(?:on|of|for)\s+"+en_section,after,re.I)
         segment=(lead[0] if lead else "")+directive[0]+(tail[0] if tail else "")
-        positions=re.findall(r"第\s*("+_EDIT_NUMBER+r")\s*页|\bslide\s+(\d+)",segment,re.I)
-        if positions and not re.search(r"全部|所有|各页|\ball\b",segment,re.I):
-            for a,b in positions:
-                index=_edit_number(a or b)-1
-                if not 0<=index<len(ids):
-                    raise InputIssue("constraint_conflict","备注保护范围中的页码超出原稿。")
-                locked.add(ids[index])
+        positions=scope(segment)
+        if positions:
+            locked.update(positions)
         else:
             locked.update(ids)
     return locked

@@ -341,6 +341,7 @@ def _load_docx(path: str, source_id: str) -> dict:
         raise ValueError("invalid DOCX package") from exc
     blocks, tables = [], []
     pi = 0
+    previous = None
     for para in doc.paragraphs:
         text = _clean_text(para.text)
         if not text:
@@ -350,6 +351,17 @@ def _load_docx(path: str, source_id: str) -> dict:
         kind = "heading" if "heading" in style or "标题" in style else "para"
         blocks.append({"locator": "%s:p1#b%02d" % (source_id, pi), "page": 1, "idx": pi,
                        "text": text, "bbox": None, "kind": kind})
+        # doc.paragraphs omits tables, and the text loader skips empty
+        # paragraphs. Preserve structural breaks for cross-paragraph references.
+        node = para._p
+        if previous is not None and (
+                node.getprevious() is not previous
+                or para.paragraph_format.page_break_before
+                or para.style.paragraph_format.page_break_before
+                or previous.xpath('.//w:sectPr|.//w:br[@w:type="page"]|.//w:lastRenderedPageBreak')
+                or node.xpath('.//w:br[@w:type="page"]|.//w:lastRenderedPageBreak')):
+            blocks[-1]["break_before"] = True
+        previous = node
     for ti, table in enumerate(doc.tables):
         rows = [[_clean_text(c.text) for c in row.cells] for row in table.rows]
         if rows:

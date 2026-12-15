@@ -18,7 +18,12 @@ def from_pdf(pdf_path: str, png_path: str, dpi: int, page: int = 0, target_px=No
     doc = fitz.open(pdf_path)
     pg = doc[page]
     page_size = (pg.rect.width,pg.rect.height)
-    pix = pg.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+    if target_px:
+        # Sample the entire PDF, including the outermost fractional pixel.
+        scale=fitz.Matrix(target_px[0]/page_size[0],target_px[1]/page_size[1])
+        pix=pg.get_pixmap(matrix=scale,colorspace=fitz.csRGB,alpha=False)
+    else:
+        pix = pg.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
     raw = png_path + ".raw.png"
     pix.save(raw)
     doc.close()

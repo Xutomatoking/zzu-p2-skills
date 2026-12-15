@@ -17,6 +17,8 @@ description: 在收到现有学术 PPTX 和逐页修改要求时使用。按原�
 
 工单明确要求保留全部讲者备注时，可在 constraints 中设 preserve_notes 为 true。仅保护部分页时，写明“禁止修改原第2页讲者备注”等原稿页码。移页仍可更新正文导航，受保护备注中的原页码保留。请查看 edit_log.json 各页的 notes_protected 和 protected_notes_sha256。与保护范围冲突的备注修改会登记为 protected_speaker_notes，其他有效操作仍可交付。
 
+重排后需要保护特定备注或指定例外时，在结构化 edits 中给出完整的 reorder 顺序，并在工单逐页标明“原第”或“新第”。例如“除原第2页和新第2页外，各页备注逐字保留。”新页码按最后一次重排定位，未标明的页码沿用原稿顺序。例外只限定保护范围，具体追加或替换仍需另列操作。连续页码含首尾，按升序写，例如“禁止修改新第2至4页的讲者备注。”或“Keep all speaker notes unchanged except those on original slides 2 through 4.”。同一区间的起止页须属于同一顺序。英文用 original slides 指原页，new slides 指重排后页。
+
 新增或替换整页备注时，写明阿拉伯页码并使用成对引号。可写“第3页备注追加「请对照附表」，别动正文。”调序后需明确原页或新页，例如“第4页移到第1页，原第2页备注改为「见新第1页」。”写入会替换整段备注，追加会保留原文。结构化 write_notes 需给出 slide_id、target 为 notes、mode 为 append 或 replace、原文 before 和新文本 replacement。回读 edit_log.json 的 operations 与原页 ID。
 
 ## 最短执行路径

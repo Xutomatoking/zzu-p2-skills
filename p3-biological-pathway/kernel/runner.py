@@ -40,7 +40,7 @@ def _resolve_figure_size(profile, constraints):
     import math
     if not isinstance(constraints,dict):
         raise InputIssue("constraint_conflict","绘图约束须为对象。")
-    if not any(k in constraints for k in ("canvas_px","canvas_mm","dpi","min_dpi")):
+    if not any(k in constraints for k in ("canvas_px","canvas_mm","dpi","min_dpi","margin_mm")):
         return profile, constraints
     cv = profile["canvas"].copy()
     export = dict(profile.get("exports",{}))
@@ -59,12 +59,42 @@ def _resolve_figure_size(profile, constraints):
             raise InputIssue("constraint_conflict","canvas_px 需要正整数宽高且面积不超过 8000 万像素。")
         if mm and any(abs(n*dpi/25.4-t)>.5 for n,t in zip(mm,px)):
             raise InputIssue("constraint_conflict","canvas_mm、canvas_px 与 dpi 不一致，请核对印刷尺寸。")
-        mm=cfg["canvas_mm"]=[v * 25.4 / dpi for v in px]
+        # Preserve the requested paper size. A rounded pixel count is a
+        # separate raster constraint and should not resize the PDF or SVG.
+        if not mm:
+            mm=cfg["canvas_mm"]=[v * 25.4 / dpi for v in px]
     if mm:
         cv["w_mm"],cv["h_mm"]=mm
+    if "margin_mm" in cfg:
+        inset=cfg["margin_mm"]
+        if (type(inset) not in (float,int) or not math.isfinite(inset) or inset<0
+                or 2*inset>=min(cv["w_mm"],cv["h_mm"])):
+            raise InputIssue("constraint_conflict","margin_mm 应为非负毫米数，并为图文保留空间。")
+        cv["margin_mm"]=inset
     if cv["w_mm"]*cv["h_mm"]*(dpi/25.4)**2>80000000.1:
         raise InputIssue("constraint_conflict","实际像素超过 8000 万，请调整画布或分辨率。")
     return dict(profile,canvas=cv,exports=export), cfg
+
+
+def _check_inset(out_dir,minimum,canvas):
+    """Distance from sheet edges to first non-white pixel of the final print."""
+    from PIL import Image, ImageChops
+    result=dict(minimum_mm=minimum,order=["left","top","right","bottom"],ok=False)
+    file=os.path.join(out_dir,"figure.png")
+    if not os.path.isfile(file):
+        return result
+    with Image.open(file) as image:
+        rgb=image.convert("RGB")
+        bounds=ImageChops.invert(rgb).getbbox()
+        if not bounds:
+            return result
+        w,h=rgb.size
+        x,y,r,b=bounds
+        mm=(canvas["w_mm"],canvas["h_mm"])
+        distances=[pixels*size/count for pixels,size,count in
+                   zip((x,y,w-r,h-b),mm*2,(w,h,w,h))]
+        result.update(measured_mm=[round(v,4) for v in distances],ok=min(distances)>=minimum)
+    return result
 
 
 def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
@@ -190,12 +220,19 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
     scene_b=build_scene()
 
     artifacts, export_checks, previews = _render_figure(scene, profile, out_dir, fontset, engine,
-                                                      constraints.get("canvas_px"))
+                                                      constraints.get("canvas_px"),
+                                                      constraints.get("canvas_mm") if "dpi" in constraints else None)
 
     geo = _aggregate_geometry(scene)
     qa_report = {"geometry": geo, "legend_consistent": _legend_consistent(cim, scene),
                  "element_count": len(scene["items"]),
                  "provenance_count": len(scene["provenance"])}
+    if "margin_mm" in constraints:
+        margins=_check_inset(out_dir,constraints["margin_mm"],profile["canvas"])
+        qa_report["print_margins"]=margins
+        if not margins["ok"]:
+            val["issues"].append(dict(item="margin_mm",reason="print_margin_unverified",detail=margins))
+            val["ok"]=False
     qa_report["panels"] = [{"id": p["id"], "label": p["label"], "geometry": p["qa"]}
                            for p in scene["panels"]]
     qa_report["edge_crossings"] = geo["edge_crossings"]
@@ -572,7 +609,7 @@ def _cim_draft_md(cim: dict) -> str:
 
 
 # --------------------------------------------------------------- rendering
-def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
+def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None, print_mm=None):
     formats = profile.get("exports", {}).get("formats", ["svg", "pdf", "png"])
     dpi = int(profile.get("exports", {}).get("dpi", 600))
     preview_dpi = int(profile.get("exports", {}).get("preview_dpi", 150))
@@ -604,17 +641,13 @@ def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
             png_info = raster.from_pdf(pdf_info["path"], png_path, dpi, target_px=canvas_px)
         else:
             png_info = raster.fallback_png(scene, png_path, dpi, fontset)
-        checks["png"] = exportcheck.png_check(png_info, dpi)
-        if canvas_px:
-            checks["png"]["checks"]["requested_pixels"] = (
-                [png_info["width"], png_info["height"]] == list(canvas_px))
+        checks["png"] = exportcheck.png_check(png_info, dpi, canvas_px, print_mm)
+
 
     if "tiff" in formats and png_info:
         tiff_info = raster.to_tiff(png_info["path"], os.path.join(out_dir, "figure.tiff"), dpi)
-        checks["tiff"] = exportcheck.tiff_check(tiff_info, dpi)
-        if canvas_px:
-            checks["tiff"]["checks"]["requested_pixels"] = (
-                [tiff_info["width"], tiff_info["height"]] == list(canvas_px))
+        checks["tiff"] = exportcheck.tiff_check(tiff_info, dpi, canvas_px, print_mm)
+
 
     checks["strokes"] = exportcheck.line_width_check(scene)
     summary = exportcheck.summarize({k: v for k, v in checks.items() if k != "strokes"})
@@ -635,6 +668,15 @@ def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
         artifacts["previews"] = previews
         artifacts["exports"].append({"format": "png", "role": "preview", "path": previews[-1],
                                      "bytes": os.path.getsize(preview_path)})
+    # Record each finished file before assembling the output contract.
+    import hashlib
+    artifacts["delivery_sha256"] = {}
+    for record in artifacts["exports"]:
+        with open(os.path.join(out_dir, record["path"]), "rb") as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1048576), b""):
+                digest.update(chunk)
+            artifacts["delivery_sha256"][record["path"]] = digest.hexdigest()
     return artifacts, checks, previews
 
 

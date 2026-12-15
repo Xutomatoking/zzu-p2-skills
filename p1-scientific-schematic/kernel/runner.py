@@ -176,7 +176,8 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
     scene_b = build_scene(cim, profile, engine, constraints, materials, title)
 
     artifacts, export_checks, previews = _render_figure(scene, profile, out_dir, fontset, engine,
-                                                      constraints.get("canvas_px"))
+                                                      constraints.get("canvas_px"),
+                                                      constraints.get("canvas_mm") if "dpi" in constraints else None)
 
     geo = _aggregate_geometry(scene)
     qa_report = {"geometry": geo, "legend_consistent": _legend_consistent(cim, scene),
@@ -532,7 +533,7 @@ def _cim_draft_md(cim: dict) -> str:
 
 
 # --------------------------------------------------------------- rendering
-def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
+def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None, print_mm=None):
     formats = profile.get("exports", {}).get("formats", ["svg", "pdf", "png"])
     dpi = int(profile.get("exports", {}).get("dpi", 600))
     preview_dpi = int(profile.get("exports", {}).get("preview_dpi", 150))
@@ -564,17 +565,13 @@ def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
             png_info = raster.from_pdf(pdf_info["path"], png_path, dpi, target_px=canvas_px)
         else:
             png_info = raster.fallback_png(scene, png_path, dpi, fontset)
-        checks["png"] = exportcheck.png_check(png_info, dpi)
-        if canvas_px:
-            checks["png"]["checks"]["requested_pixels"] = (
-                [png_info["width"], png_info["height"]] == list(canvas_px))
+        checks["png"] = exportcheck.png_check(png_info, dpi, canvas_px, print_mm)
+
 
     if "tiff" in formats and png_info:
         tiff_info = raster.to_tiff(png_info["path"], os.path.join(out_dir, "figure.tiff"), dpi)
-        checks["tiff"] = exportcheck.tiff_check(tiff_info, dpi)
-        if canvas_px:
-            checks["tiff"]["checks"]["requested_pixels"] = (
-                [tiff_info["width"], tiff_info["height"]] == list(canvas_px))
+        checks["tiff"] = exportcheck.tiff_check(tiff_info, dpi, canvas_px, print_mm)
+
 
     checks["strokes"] = exportcheck.line_width_check(scene)
     summary = exportcheck.summarize({k: v for k, v in checks.items() if k != "strokes"})
@@ -595,6 +592,15 @@ def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
         artifacts["previews"] = previews
         artifacts["exports"].append({"format": "png", "role": "preview", "path": previews[-1],
                                      "bytes": os.path.getsize(preview_path)})
+    # Record each finished file before assembling the output contract.
+    import hashlib
+    artifacts["delivery_sha256"] = {}
+    for record in artifacts["exports"]:
+        with open(os.path.join(out_dir, record["path"]), "rb") as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1048576), b""):
+                digest.update(chunk)
+            artifacts["delivery_sha256"][record["path"]] = digest.hexdigest()
     return artifacts, checks, previews
 
 

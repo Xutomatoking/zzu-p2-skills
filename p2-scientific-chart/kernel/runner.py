@@ -546,6 +546,15 @@ def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
         artifacts["previews"] = previews
         artifacts["exports"].append({"format": "png", "role": "preview", "path": previews[-1],
                                      "bytes": os.path.getsize(preview_path)})
+    # Record each finished file before assembling the output contract.
+    import hashlib
+    artifacts["delivery_sha256"] = {}
+    for record in artifacts["exports"]:
+        with open(os.path.join(out_dir, record["path"]), "rb") as stream:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1048576), b""):
+                digest.update(chunk)
+            artifacts["delivery_sha256"][record["path"]] = digest.hexdigest()
     return artifacts, checks, previews
 
 

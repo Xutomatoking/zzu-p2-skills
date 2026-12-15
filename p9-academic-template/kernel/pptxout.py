@@ -1269,7 +1269,11 @@ def adapt_template(source, destination, slides, layout_names, content, *, use_ha
                                        "reason": "no_matching_content"})
         _restore_scientific_runs(slide,spec,row)
         if spec.get("preserve_notes"):
-            if spec["notes"]:
+            source_body = spec.pop("_source_notes_body", None)
+            if source_body is not None:
+                target = slide.notes_slide.notes_text_frame._txBody
+                target.getparent().replace(target, deepcopy(source_body))
+            elif spec["notes"]:
                 write_notes(slide, spec["notes"], {})
         else:
             write_notes(slide, spec["notes"], spec)

@@ -187,9 +187,15 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
             if node and label:
                 pt = float(typ["note"])
                 height = engine.line_height(pt,1.25)
-                node.setdefault("measurements",[]).append(dict(id=n["id"],s=label,size=pt,height=height))
-                node["w"] = max(node["w"],engine.width(label,pt)+2*pad[0])
-                node["h"] += height
+                lines = [label]
+                if profile.get("id") == "p1" and cim.get("meta",{}).get("producer")=="named_modules" and n.get("parameter"):
+                    # Match nested module cards even when the generic layout
+                    # is needed, e.g. the parent itself carries two dimensions.
+                    lines.insert(0,n["parameter"])
+                for text in lines:
+                    node.setdefault("measurements",[]).append(dict(id=n["id"],s=text,size=pt,height=height))
+                    node["w"] = max(node["w"],engine.width(text,pt)+2*pad[0])
+                    node["h"] += height
     by_rank: dict[int, list[str]] = {}
     for e in entities:
         by_rank.setdefault(rank[e["id"]], []).append(e["id"])

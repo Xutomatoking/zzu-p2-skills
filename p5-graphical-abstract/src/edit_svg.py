@@ -383,6 +383,14 @@ def dump(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _delivery_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1048576), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def publish(stage, out):
     """Install the manifest last. Remove obsolete products of a prior revision."""
     manifest = out / "result.json"
@@ -838,8 +846,12 @@ def revise(args, case):
             checks = {"error": str(exc), "renderer_failed": True}
             for suffix in (".pdf", ".png", ".tiff"):
                 (stage / ("figure" + suffix)).unlink(missing_ok=True)
+        # The editable SVG is separate from the three rendered exports.
+        inventory = {name: _delivery_hash(stage / name) for name in ["figure.svg", *exports]}
+        if inventory["figure.svg"] != hashlib.sha256(amended).hexdigest():
+            raise ValueError("Staged SVG differs from verified revision")
         audit = dict(source=args.source.name, source_sha256=hashlib.sha256(original).hexdigest(),
-                     output_sha256=hashlib.sha256(amended).hexdigest(), unchanged_after_reversal=True,
+                     output_sha256=inventory["figure.svg"], unchanged_after_reversal=True,
                      plan_sha256=hashlib.sha256(args.plan.read_bytes()).hexdigest(),
                      restored_c14n_sha256=hashlib.sha256(before).hexdigest(),
                      serialized_verified=True, edits=mapped)
@@ -848,7 +860,7 @@ def revise(args, case):
         unknown = [dict(id=key, **source) for key, source in evidence.items()
                    if source.get("certainty") == "uncertain"]
         result = {"status": "success" if exports else "partial", "workflow": "svg_revision", "case_id": case.get("case_id") or plan.get("case_id") or args.source.stem,
-                  "artifacts": {"editable": "figure.svg", "exports": exports},
+                  "artifacts": {"editable": "figure.svg", "exports": exports, "delivery_sha256": inventory},
                   "sources": [dict(id=key, **source) for key, source in evidence.items()],
                   "uncertainty": unknown, "change_log": mapped, "export_checks": checks,
                   "qa": {"verified_edits": len(mapped), "unchanged_after_reversal": True}}

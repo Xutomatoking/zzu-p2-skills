@@ -29,6 +29,8 @@ HTML、JATS 和 DOCX 输入需按实际标题层级核对。先看 caption.md �
 python3 /skills/weekly-skill/src/reproduce.py --input /input --out /app/output --work /app/work
 ```
 
+新绘图如要求四边最小留白，使用 constraints.margin_mm 非负数值。按 qa.print_margins 核对 PNG 左、上、右、下四边实测值。纸张和像素同时指定时，canvas_mm 决定矢量成品尺寸，canvas_px 应与 dpi 换算值逐轴相差不超过半个像素。
+
 ## 先核对实际任务
 
 图例与自动生成的区室名默认跟随工单语言。可在 case.json 的 constraints 中以 language 指定 zh 或 en。源名称、条件、引文与用户标题照原文保留。单图不自动标 A，需要拼版时提供 panel_label。
