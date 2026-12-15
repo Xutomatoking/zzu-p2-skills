@@ -34,6 +34,38 @@ def _mechanism_profile(profile):
     return bool(profile.get("qa", {}).get("requires_relations", False))
 
 
+def _resolve_figure_size(profile, constraints):
+    """Use one physical canvas for vector layout, raster export and the recorded DPI."""
+    import math
+    if not isinstance(constraints,dict):
+        raise InputIssue("constraint_conflict","绘图约束须为对象。")
+    if not any(k in constraints for k in ("canvas_px","canvas_mm","dpi","min_dpi")):
+        return profile, constraints
+    cv = profile["canvas"].copy()
+    export = dict(profile.get("exports",{}))
+    from .reliability import resolve_dpi
+    dpi = resolve_dpi(constraints, export.get("dpi",cv.get("dpi",600)))
+    cv["dpi"]=export["dpi"]=dpi
+    cfg=constraints.copy()
+    px=cfg.get("canvas_px")
+    mm=cfg.get("canvas_mm")
+    if "canvas_mm" in cfg and not (isinstance(mm,(list,tuple)) and len(mm)==2 and
+            all(type(n) in (int,float) and math.isfinite(n) and n>0 for n in mm)):
+        raise InputIssue("constraint_conflict","canvas_mm 需要正数宽高。")
+    if "canvas_px" in cfg:
+        if not (isinstance(px,(list,tuple)) and len(px)==2 and
+                all(type(n) is int and n>0 for n in px) and px[0]*px[1]<=80000000):
+            raise InputIssue("constraint_conflict","canvas_px 需要正整数宽高且面积不超过 8000 万像素。")
+        if mm and any(abs(n*dpi/25.4-t)>.5 for n,t in zip(mm,px)):
+            raise InputIssue("constraint_conflict","canvas_mm、canvas_px 与 dpi 不一致，请核对印刷尺寸。")
+        mm=cfg["canvas_mm"]=[v * 25.4 / dpi for v in px]
+    if mm:
+        cv["w_mm"],cv["h_mm"]=mm
+    if cv["w_mm"]*cv["h_mm"]*(dpi/25.4)**2>80000000.1:
+        raise InputIssue("constraint_conflict","实际像素超过 8000 万，请调整画布或分辨率。")
+    return dict(profile,canvas=cv,exports=export), cfg
+
+
 def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                stage: str = "auto", cim_path: str | None = None,
                quiet: bool = False) -> dict:
@@ -89,7 +121,7 @@ def run_figure(profile: dict, input_dir: str, out_dir: str, work_dir: str,
                 else {"items": [], "checked": 0, "passed": 0, "failed": 0,
                       "pass_rate": 1.0, "clean": False})
 
-    constraints = case.get("constraints") or {}
+    profile, constraints = _resolve_figure_size(profile, case.get("constraints") or {})
     title = case.get("title")
     if not title and profile.get("id") in ("p1", "p4"):
         # Only an actual heading may supply the title. A paragraph can be a
@@ -479,7 +511,7 @@ def _render_figure(scene, profile, out_dir, fontset, engine, canvas_px=None):
     if "png" in formats or "tiff" in formats:
         png_path = os.path.join(out_dir, "figure.png")
         if pdf_info:
-            png_info = raster.from_pdf(pdf_info["path"], png_path, dpi)
+            png_info = raster.from_pdf(pdf_info["path"], png_path, dpi, target_px=canvas_px)
         else:
             png_info = raster.fallback_png(scene, png_path, dpi, fontset)
         checks["png"] = exportcheck.png_check(png_info, dpi)
@@ -695,16 +727,23 @@ def _caption_md(cim, scene, qa):
     return "\n".join(caption) + "\n"
 
 
-def _labeled_sources(cim):
+def _labeled_sources(cim, scene=None):
     sources = {e["id"]: e for e in cim.get("entities", [])}
     sources.update({note["id"]: note for note in cim.get("abstract_notes", [])})
     for n in cim.get("numerics", []):
         sources[n["id"]] = {"label": f"{n.get('value', '')} {n.get('unit', '')}".strip(), "source": n.get("source")}
+    if scene and scene.get("meta",{}).get("profile")=="p5":
+        from .sequence import _aligned_readings
+        readings = _aligned_readings(cim)
+        for item in scene["items"]:
+            ident = item.get("cim")
+            if (ident in readings and item.get("s")==readings[ident] and " = " in item["s"]):
+                sources[ident]["label"] = item["s"] + " (converted to mm)"
     return sources
 
 
 def _provenance(cim: dict, scene: dict, materials: dict) -> dict:
-    ent = _labeled_sources(cim)
+    ent = _labeled_sources(cim, scene)
     rel = {r["id"]: r for r in cim.get("relations", [])}
     drawn = set(scene.get("provenance", {}).values())
     checked = {eid: ev_mod.verify(e.get("source"), materials)["ok"] for eid, e in ent.items() if eid in drawn}
@@ -737,7 +776,7 @@ def _elements_md(cim: dict, scene: dict) -> str:
     lines = ["# Element table", "",
              "| element | label | locator | quote |", "|---|---|---|---|"]
     prov = scene.get("provenance", {})
-    ents = _labeled_sources(cim)
+    ents = _labeled_sources(cim, scene)
     rels = {r["id"]: r for r in cim.get("relations", [])}
     for element, cim_id in sorted(prov.items()):
         if cim_id in ents:

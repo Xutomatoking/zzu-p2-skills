@@ -380,6 +380,9 @@ def build_figure(cim: dict, profile: dict, engine: TextEngine, constraints: dict
     panel_reports = []
     all_nodes, all_edges = [], []
     for p, y, rep, fits in plans:
+        if profile.get("id")=="p3" and rep["bands"]:
+            # Align the panel identifier to its first band, including centered panels.
+            y = rep["bands"][0]["y"]
         if p.get("label"):
             items.append(_text_item("panel_%s" % p["label"], panels_area[0] + 1,
                                     y + float(typ["panel"]), p["label"],
@@ -699,7 +702,7 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
         bar_gap = min(max(4.5,bar_gap),length*.48)
     if bar_gap:
         tip = [tip[0] - ux * bar_gap, tip[1] - uy * bar_gap]
-    size = 4.6
+    size = 6.1 if profile.get("id")=="p3" and head=="arrow" and length>=12 else 4.6
     base = [tip[0] - ux * size, tip[1] - uy * size]
     draw_pts = [list(p) for p in pts[:-1]] + [tip if bar_gap or head in ("open","none") else base]
     out.append(_poly_item(ed["id"], draw_pts, stroke=EDGE, sw=sw, closed=False,
@@ -712,10 +715,10 @@ def _edge_items(ed: dict, profile: dict, nodes=()) -> list:
                               fill=EDGE, stroke=None, sw=0, closed=True,
                               cim=ed["cim"], layer="edge_head"))
     elif head == "bar":
-        half = 4.6 if profile.get("id")=="p3" and length>=7 else 3.4
+        half = 5.25 if profile.get("id")=="p3" and length>=7 else 3.4
         out.append(_line_item(ed["id"] + "_bar", tip[0] - uy * half, tip[1] + ux * half,
                               tip[0] + uy * half, tip[1] - ux * half, stroke=EDGE,
-                              sw=sw + 0.35, cim=ed["cim"], layer="edge_head"))
+                              sw=sw + (0.65 if profile.get("id")=="p3" else 0.35), cim=ed["cim"], layer="edge_head"))
     elif head == "dot":
         out.append({"t": "ellipse", "id": ed["id"] + "_dot", "cx": round(tip[0], 2),
                     "cy": round(tip[1], 2), "rx": 1.5, "ry": 1.5, "fill": EDGE,

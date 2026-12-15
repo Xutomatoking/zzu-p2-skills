@@ -66,3 +66,18 @@ def explain(result, issue=None, hint=None):
     if issue:
         result["uncertainty"].append({"item": "run", "reason": issue.code, "reason_code": issue.code,
                                       "detail": str(issue), **issue.context})
+
+
+def resolve_dpi(constraints, default, upper=4800, lower=1):
+    """An explicit print density must meet the minimum. A minimum alone is a floor."""
+    import math
+    minimum = constraints.get("min_dpi", lower)
+    if (isinstance(minimum,bool) or not isinstance(minimum,(float,int))
+            or not 0 < minimum <= upper):
+        raise InputIssue("constraint_conflict", "min_dpi 必须是支持范围内的正数。")
+    minimum = max(lower, math.ceil(minimum))
+    dpi = constraints.get("dpi", max(minimum, default))
+    if (isinstance(dpi,bool) or not isinstance(dpi,(int,float)) or
+            not minimum <= dpi <= upper or int(dpi)!=dpi):
+        raise InputIssue("constraint_conflict", f"请核对 dpi，下限为 {minimum}，上限为 {upper}，且须为整数。")
+    return int(dpi)

@@ -309,6 +309,9 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
     gutter = 0
     if profile.get("id") == "p3" and len(relations) >= len(entities):
         gutter = min(26, max(0, (avail_w-total_w)/2))
+    if profile.get("id")=="p3" and len(ranks)==2 and total_w<avail_w and len(entities)<=6:
+        # Keep the columns centred without shrinking the allotted output or the bands.
+        gutter=max(gutter,min(0.175*avail_w,max(0,(avail_w-total_w-75)/2)))
     if len(ranks) > 1 and total_w < avail_w:
         gap_x += (avail_w - total_w - 2*gutter) / (len(ranks) - 1)
     col_x, cursor = {}, x0 + gutter
@@ -316,8 +319,10 @@ def layout_lanes(entities: list[dict], relations: list[dict], rect: tuple,
         col_x[r] = cursor
         cursor += col_w[r] + gap_x
     usable_w = cursor - gap_x + gutter
+    # Keep the graph balanced between the title and the reserved legend.
+    # Band labels, node centers and routed endpoints share the same origin.
     y_band = y0
-    if profile.get("id") == "p1":
+    if profile.get("id") in ("p1","p3"):
         y_band += max(0, avail_h-total_h)/2
     bands = []
     reserved = row_map(by_rank)

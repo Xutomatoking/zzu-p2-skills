@@ -102,6 +102,36 @@ def check_marker_targets(tree):
                     raise ValueError(f"Arrowhead reference #{target} requires one SVG marker")
 
 
+def _check_cut(context, start, end, text):
+    """Check both line→quote and quote→label boundaries before normalizing whitespace."""
+    left, right = context[:start], context[end:]
+    clean = text.strip()
+    if re.match(r"[+−-]?(?:\d|\.\d)",clean) and re.search(
+            r"(?:\b(?:about|roughly|around|approximately|at least|at most|more than|less than|"
+            r"no more than|no less than|up to)|约为|大约|约|至少|至多|不超过|不低于|不高于|超过|低于|高于)\s*$",left,re.I):
+        raise ValueError("A numeric label must retain the original estimate or limit")
+    if re.match(r"\d", clean):
+        if re.search(r"(?:[+−-]|[<>≤≥≈~]|[±]|[0-9][.,]?)\s*$", left) and (
+                not left.endswith((" ", "\t")) or re.search(r"[+−<>≤≥≈~±-]\s*$",left)):
+            raise ValueError("Numeric evidence excludes a sign, bound or leading digits")
+    if re.search(r"\d$",clean) and re.match(
+            r"(?:[0-9]|[.,][0-9]|[eE][+−-]?\d|\s*[×x]\s*10(?:\s*\^|[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻])|\s*[%‰°])",right):
+        raise ValueError("Numeric evidence excludes precision, exponent or unit")
+    if (re.search(r"\d\s*[a-zA-ZμΩ°℃%²³]+$", clean)
+            and re.match(r"\s+(?:mm|cm|km|m|s|ms|min|h|kg|g|K|mol|L|Pa|Hz|W|A|V)(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^?[−+-]\d+)",right)):
+        raise ValueError("Source quantity includes a second unit factor with an exponent")
+    if re.search(r"\d\s*[A-Za-zμΩ°℃%²³]+$",clean) and re.match(
+            r"(?:[A-Za-z²³⁻¹]|\s*[/·]\s*[A-Za-zμΩ]|\s*\^\s*[−-]?\d)",right):
+        raise ValueError("Numeric evidence ends inside a compound unit")
+    if (len(clean.split())>1 or re.search(r"[\u4e00-\u9fff]{3}",clean)) and not re.match(r"[+−-]?\d",clean):
+        if re.search(r"(?:\b(?:no (?:clear |direct |statistically significant )?evidence (?:of|for|that)|"
+                     r"no (?:confirmed |statistically significant )?|not (?:a |an )?|without (?:a |an )?|"
+                     r"(?:potential|possible|hypothetical|suspected|unconfirmed) )\s*(?:an? )?|"
+                     r"(?:尚未|未能|没有|未|不能|无法|未曾)(?:证实|证明|确认|观察到|发现|检测到|显示|支持)|"
+                     r"可能存在|可能发生|可能出现)\s*$",left.rstrip()+" ",re.I):
+            raise ValueError("A shortened label must retain the source qualifier")
+
+
 def verify_evidence(reference, material_dir):
     rel = Path(reference["file"])
     path = (material_dir / rel).resolve()
@@ -119,6 +149,7 @@ def verify_evidence(reference, material_dir):
     context = lines[line-1]
     if context.count(quote)>1:
         raise ValueError("Ambiguous quote on the selected line. Include distinguishing context.")
+    _check_cut(context,start,start+len(quote),quote)
     prefix = context[:start].rstrip()
     if re.search(r"(?:\b(?:no|not|never|without|neither|non[- ]?|no significant|no statistically significant)|并非|没有|未发现|不支持|未见|未|无|不)$",prefix,re.I):
         raise ValueError("Evidence begins immediately after a negation. Cite the complete statement.")
@@ -157,9 +188,12 @@ def verify_replacement(edit, ref):
     pattern = r"\s+".join(map(re.escape, text.strip().split()))
     if re.search(r"\d", text):
         pattern = re.sub(r"(?<=\d)\\s\+", lambda m: r"\s*", pattern)
-    if not re.search(r"(?<![A-Za-z0-9.+−-])" + pattern +
-                     r"(?![A-Za-z0-9%²³/]|[.,]\d)", ref["quote"]):
+    whole = list(re.finditer(r"(?<![A-Za-z0-9.+−-])" + pattern +
+                             r"(?![A-Za-z0-9%²³/]|[.,]\d)",ref["quote"]))
+    if not whole:
         raise ValueError(f"Replacement {text!r} is not supported by {ref['file']}:{ref['line']}")
+    for match in whole:
+        _check_cut(ref["quote"],match.start(),match.end(),match[0])
     if re.fullmatch(r"[+−-]?(?:\d+(?:\.\d*)?|\.\d+)", text.strip()) and re.search(
             r"\d\s*(?:°|%|[a-zA-Z])", edit.get("before") or ""):
         raise ValueError("The old reading carries a unit. Preserve the unit in the replacement")
@@ -657,6 +691,7 @@ def revise(args, case):
 
 
 def run_case(case, input_dir, out_dir, stage="auto"):
+    from kernel.reliability import resolve_dpi, InputIssue
     base = Path(input_dir).resolve()
     out = Path(out_dir)
     if out.resolve() == base:
@@ -667,10 +702,14 @@ def run_case(case, input_dir, out_dir, stage="auto"):
         paths = [(base / request[key]).resolve() for key in ("source", "plan")]
         if not all(path.is_relative_to(base) and path.is_file() for path in paths):
             raise ValueError("Both SVG and edit plan must exist under the input directory")
-        dpi = (case.get("constraints") or {}).get("min_dpi", (case.get("constraints") or {}).get("dpi", 600))
+        constraints = case.get("constraints") or {}
+        default = 72 if "min_dpi" in constraints else 600
+        dpi = resolve_dpi(constraints,default,1200,72)
         if stage != "prepare":
             return revise(SimpleNamespace(source=paths[0], plan=paths[1], out=out, dpi=int(dpi)), case)
         status, code, reason = "prepared", None, "已定位原稿与修订计划，正式构建时核对引文与旧值。"
+    except InputIssue as exc:
+        status, code, reason = "failed", exc.code, str(exc)
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError, etree.Error) as exc:
         status, code, reason = "failed", "parse_error:svg", str(exc)
     result = {"case_id": case.get("case_id") or "unknown", "workflow": "svg_revision",

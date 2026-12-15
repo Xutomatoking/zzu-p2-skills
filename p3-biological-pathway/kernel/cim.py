@@ -480,10 +480,154 @@ def _schematic_routes(clause):
                 yield (m[1], t), m[2].lower(), m[2], m.start(1), m.end(3)
 
 
+def _coordinated_symbols(sentence, declared):
+    """Parse complete coordinated statements with unambiguous subjects."""
+    active=rf"({WORD})\s+(activates|inhibits)\s+({WORD})"
+    join=r",?\s+(?:and|but|whereas|while)\s+"
+    def labels(*args):
+        return all(x in declared or _named(x) for x in args)
+    # Two coordinated predicates can each take a list of named endpoints.
+    # Treat only an explicit first subject as shared. Handle both halves
+    # together to avoid accepting a truncated prefix as the entire graph.
+    enlist=rf"{WORD}(?:\s+and\s+{WORD})?"
+    cnlist=rf"{WORD}(?:\s*[和与及、]\s*{WORD})?"
+    pair=re.fullmatch(rf"({WORD})\s+(activates|inhibits)\s+({enlist}),?\s+(?:and|but)\s+"
+                      rf"(?:(does not|did not)\s+)?(activates?|inhibits?)\s+({WORD}(?:\s+(?:and|or)\s+{WORD})?)\.?",sentence,re.I)
+    if pair and (bool(pair[4])==pair[5].lower().endswith("s") or
+                 (not pair[4] and re.search(r"\sor\s",pair[6],re.I))):
+        pair=None
+    if not pair:
+        pair=re.fullmatch(rf"({WORD})\s*(激活|抑制)\s*({cnlist})[，,]?\s*"
+                          rf"(?:并且|并|但|同时|且|而)\s*(未|没有|不|并未)?\s*(激活|抑制)\s*({cnlist})[。.]?",sentence)
+    if pair:
+        edges=[]
+        for verb,objects in ((2,3),(5,6)):
+            targets=re.split(r"\s+(?:and|or)\s+|\s*[和与及、]\s*",pair[objects],flags=re.I)
+            if not labels(pair[1],*targets) or pair[1] in targets:
+                break
+            if verb==5 and pair[4]:
+                continue
+            op="activates" if pair[verb].lower() in ("激活","activates") else "inhibits"
+            edges.extend(((pair[1],dest),op,pair[verb],0,pair.end(3) if verb==2 else len(sentence),None)
+                         for dest in targets)
+        else:
+            if len({e[0][1] for e in edges})==len(edges):
+                return edges
+    # Distinguish a literal object list from three complete assertions.
+    # Ignore neither a missing predicate nor an explicit negation.
+    action=lambda word:"activates" if word.lower() in ("激活","activates","activate") else "inhibits"
+    triple=re.fullmatch(active+rf",\s*({WORD}),?\s+and\s+({WORD})\.?",sentence,re.I)
+    if not triple:
+        triple=re.fullmatch(rf"({WORD})\s*(激活|抑制)\s*({WORD})\s*、\s*({WORD})\s*[及与和、]\s*({WORD})[。.]?",sentence)
+    if triple and labels(triple[1],*triple.groups()[2:]) and len({triple[x] for x in (1,3,4,5)})==4:
+        return [((triple[1],triple[x]),action(triple[2]),triple[2],0,len(sentence),None) for x in (3,4,5)]
+    en=rf"({WORD})\s+(?:(does not|did not)\s+)?(activates?|inhibits?)\s+({WORD})"
+    cn=rf"({WORD})\s*(未|并未|不|没有)?\s*(激活|抑制)\s*({WORD})"
+    sep=r"(?:,\s*(?:(?:and|but|while|whereas)\s+)?|\s+(?:and|but|while|whereas)\s+)"
+    for atom,divider in ((en,sep),(cn,r"[，,]\s*(?:但是|但|而|且|并且)?\s*")):
+        m=re.fullmatch(atom+divider+atom+divider+atom+r"[。.]?",sentence,re.I)
+        if not m:
+            continue
+        offsets=(1,5,9)
+        if not all(labels(m[j],m[j+3]) and m[j]!=m[j+3] for j in offsets):
+            continue
+        if atom==en and any(bool(m[j+1])==m[j+2].lower().endswith("s") for j in offsets):
+            continue
+        return [((m[j],m[j+3]),action(m[j+2]),m[j+2],m.start(j),m.end(j+3),None)
+                for j in offsets if not m[j+1]]
+    # Two explicit clauses can have different voices. Keep their source spans separate.
+    passive=rf"({WORD})\s+(?:is|was)\s+(not\s+)?(activated|inhibited)\s+by\s+({WORD})"
+    passive_cn=rf"({WORD})\s*(未|不|没有|并未)?被\s*({WORD})\s*(激活|抑制)"
+    for separator in (join,r"[，,]\s*(?:但是|但|而|并且|且)?\s*"):
+        sep=re.search(separator,sentence,re.I)
+        if not sep:
+            continue
+        pairs=[]
+        seen_passive=False
+        parts=((0,sentence[:sep.start()]),(sep.end(),sentence[sep.end():].removesuffix(".").removesuffix("。")))
+        for start,part in parts:
+            if m:=re.fullmatch(passive,part,re.I):
+                seen_passive=True
+                dst,negative,verb,src=m.groups()
+            elif m:=re.fullmatch(passive_cn,part):
+                seen_passive=True
+                dst,negative,src,verb=m.groups()
+            elif m:=re.fullmatch(active,part,re.I):
+                src,verb,dst=m.groups()
+                negative=False
+            else:
+                break
+            if not labels(src,dst) or src==dst:
+                break
+            if not negative:
+                op="activates" if verb.lower() in ("activates","activated","激活") else "inhibits"
+                pairs.append(((src,dst),op,verb,start,start+len(part),None))
+        else:
+            if seen_passive and pairs:
+                return pairs
+    # Coordinated clauses in Chinese. Do not apply these patterns to
+    # speculative statements or unidentifiable referents.
+    kind=lambda word:"activates" if word=="激活" else "inhibits"
+    shared=re.fullmatch(rf"({WORD})\s*(激活|抑制)\s*({WORD})[，,]?\s*(?:并且|并|同时|且)\s*(激活|抑制)\s*({WORD})[。.]?",sentence)
+    if shared and labels(shared[1],shared[3],shared[5]) and shared[1] not in (shared[3],shared[5]):
+        return [((shared[1],shared[j+1]),kind(shared[j]),shared[j],0,len(sentence),None)
+                for j in (2,4)]
+    assertion=rf"({WORD})\s*(未能|没有|并未|不|未)?\s*(激活|抑制)\s*({WORD})"
+    clauses=re.fullmatch(assertion+r"[，,]\s*(?:但|而|但是|且|并且)\s*"+assertion+r"[。.]?",sentence)
+    if clauses and labels(clauses[1],clauses[4],clauses[5],clauses[8]):
+        return [((clauses[j],clauses[j+3]),kind(clauses[j+2]),clauses[j+2],
+                 clauses.start(j),clauses.end(j+3),None)
+                for j in (1,5) if not clauses[j+1] and clauses[j]!=clauses[j+3]]
+    # Only the first assertion survives a negated predicate with an elided subject.
+    shared_neg=re.fullmatch(active+join+rf"(?:does|did)\s+not\s+(?:activate|inhibit)\s+({WORD})[.]?",sentence,re.I)
+    if shared_neg and labels(shared_neg[1],shared_neg[3],shared_neg[4]) and shared_neg[1]!=shared_neg[3]:
+        return [((shared_neg[1],shared_neg[3]),shared_neg[2].lower(),shared_neg[2],0,shared_neg.end(3),None)]
+    cn_single=rf"({WORD})\s*(激活|抑制)\s*({WORD})"
+    shared_neg=re.fullmatch(cn_single+rf"[，,]?\s*(?:但|但是|且|而|并)\s*(?:未能|没有|并未|不|未)\s*(?:激活|抑制)\s*({WORD})[。.]?",sentence)
+    if shared_neg and labels(shared_neg[1],shared_neg[3],shared_neg[4]) and shared_neg[1]!=shared_neg[3]:
+        return [((shared_neg[1],shared_neg[3]),kind(shared_neg[2]),shared_neg[2],0,shared_neg.end(3),None)]
+    dual=re.fullmatch(cn_single+rf"\s*[和与、]\s*({WORD})[。.]?",sentence)
+    if dual and labels(dual[1],dual[3],dual[4]) and len({dual[1],dual[3],dual[4]})==3:
+        return [((dual[1],dual[j]),kind(dual[2]),dual[2],0,len(sentence),None) for j in (3,4)]
+    m=re.fullmatch(active+join+active+r"[.]?",sentence,re.I)
+    if m and labels(m[1],m[3],m[4],m[6]) and m[1]!=m[3] and m[4]!=m[6]:
+        return [((m[j],m[j+2]),m[j+1].lower(),m[j+1],m.start(j),m.end(j+2),None) for j in (1,4)]
+    m=re.fullmatch(active+join+rf"({WORD})\s+(?:does|did)\s+not\s+(?:activate|inhibit)\s+({WORD})[.]?",sentence,re.I)
+    if m and labels(m[1],m[3],m[4],m[5]) and m[1]!=m[3]:
+        return [((m[1],m[3]),m[2].lower(),m[2],0,m.end(3),None)]
+    phrase=rf"(activated|inhibited)\s+by\s+({WORD})"
+    m=re.fullmatch(rf"({WORD})\s+(?:is|was)\s+"+phrase+join+phrase+r"[.]?",sentence,re.I)
+    if m and labels(m[1],m[3],m[5]) and m[1] not in (m[3],m[5]):
+        return [((m[j+1],m[1]),"activates" if m[j].lower()=="activated" else "inhibits",
+                 m[j],0,len(sentence),None) for j in (2,4)]
+    return []
+
+
 def _arguments(sentence, declared=(), *, chain=False, schematic=False):
     if schematic and (facts := _structural_facts(sentence)):
         yield from facts
         return
+    if chain and (pairs:=_coordinated_symbols(sentence,declared)):
+        yield from pairs
+        return
+    if chain:
+        # A shared subject is valid only for a complete, unqualified pair of verbs.
+        # Do not infer it for an intervening second subject, modal, or question.
+        verb = r"(activates|inhibits)"
+        pair = re.fullmatch(rf"({WORD})\s+{verb}\s+({WORD}),?\s+(?:and|but)\s+{verb}\s+({WORD})[.]?",
+                            sentence,re.I)
+        if pair and all(x in declared or _named(x) for x in (pair[1],pair[3],pair[5])):
+            for j in (2,4):
+                if pair[1]!=pair[j+1]:
+                    yield ((pair[1],pair[j+1]),pair[j].lower(),pair[j],0,len(sentence),None)
+            return
+        contrasted = re.fullmatch(rf"({WORD})\s+(?:does|did)\s+not\s+(?:activate|inhibit)\s+({WORD}),"
+                                  rf"\s+(?:but|whereas)\s+({WORD})\s+{verb}\s+({WORD})[.]?",sentence,re.I)
+        if contrasted and all(x in declared or _named(x) for x in (contrasted[1],contrasted[2],contrasted[3],contrasted[5])):
+            if contrasted[3]!=contrasted[5]:
+                yield ((contrasted[3],contrasted[5]),contrasted[4].lower(),contrasted[4],
+                       contrasted.start(3),contrasted.end(5),None)
+            return
     if chain and "分别" in sentence:
         # Order is meaningful; a paired claim cannot be expanded as a Cartesian product.
         prefix=re.match(r"^在条件\s*([A-Z]\d{0,3}|\d{1,4})\s*下[，,]\s*",sentence)
@@ -1369,6 +1513,8 @@ def extract_rules(materials: dict, profile: dict) -> dict:
             # A nearest-neighbour cue spanning two lists is not an extra relationship.
             # Paired assertions have already been admitted, ambiguous lists stay in the notes.
             text=anchor["quote"]
+            if _coordinated_symbols(text,declared):
+                continue
             if (re.search(r"\brespectively\b|分别",text,re.I) or
                 re.search(r"\band\b[^;.!?]*\b(?:activat|inhibit)\w*\b[^;.!?]*\band\b",text,re.I)):
                 continue

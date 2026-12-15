@@ -96,6 +96,12 @@ def main() -> int:
     else:
         result = runner.guard(runner.run_figure, profile, args.input, args.out, args.work,
                               args.stage, args.cim, True)
+    if args.stage != 'prepare' and result.get('qa',{}).get('edge_readback'):
+        try:
+            from edge_proof import build
+            build(args.out,args.work,result)
+        except (OSError,ValueError,KeyError,TypeError,AttributeError,ArithmeticError,IndexError,SyntaxError) as err:
+            print("Optional review unavailable:",type(err).__name__,file=sys.stderr)
     print(json_brief(result))
     return 0
 
